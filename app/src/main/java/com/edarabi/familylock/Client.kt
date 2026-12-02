@@ -1,0 +1,62 @@
+package com.edarabi.familylock
+
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class Status(
+    val ok: Boolean,
+    val error: String = "",
+    val vol: Int = 0,
+    val muted: Boolean = false,
+    val locked: Boolean = false,
+    val battery: Int = -1,
+    val charging: Boolean = false,
+    val screen: Boolean = false,
+    val admin: Boolean = true
+)
+
+/** سمت گوشی پدر: ارسال فرمان امضاشده به گوشی فرزند */
+object Client {
+    fun call(ip: String, code: String, body: String): Status {
+        try {
+            val t = System.currentTimeMillis().toString()
+            val sig = Util.hmac(code, "$t|$body")
+            val c = URL("http://$ip:$PORT/api").openConnection() as HttpURLConnection
+            c.connectTimeout = 3000
+            c.readTimeout = 4000
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("X-Time", t)
+            c.setRequestProperty("X-Sig", sig)
+            c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val resp = c.responseCode
+            val stream = if (resp in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            c.disconnect()
+            if (resp == 200) {
+                val j = JSONObject(text)
+                return Status(
+                    ok = true,
+                    vol = j.optInt("vol"),
+                    muted = j.optBoolean("muted"),
+                    locked = j.optBoolean("locked"),
+                    battery = j.optInt("battery", -1),
+                    charging = j.optBoolean("charging"),
+                    screen = j.optBoolean("screen"),
+                    admin = j.optBoolean("admin", true)
+                )
+            }
+            val msg = when (resp) {
+                403 -> "کد اشتباه است (یا ساعت دو گوشی خیلی اختلاف دارد)"
+                429 -> "تلاش اشتباه زیاد بود؛ یک دقیقه صبر کن"
+                409 -> "درخواست تکراری"
+                else -> "خطا ($resp)"
+            }
+            return Status(false, msg)
+        } catch (e: Exception) {
+            return Status(false, "اتصال به گوشی فرزند برقرار نشد (وای‌فای و آدرس را بررسی کن)")
+        }
+    }
+}

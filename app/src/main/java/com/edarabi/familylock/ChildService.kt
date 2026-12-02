@@ -1,0 +1,369 @@
+package com.edarabi.familylock
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.app.admin.DevicePolicyManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * سرویس گوشی فرزند: یک سرور کوچک HTTP روی شبکه محلی که فقط فرمان‌های امضاشده با کد جفت‌سازی را می‌پذیرد.
+ * همیشه یک اعلان دائمی نشان می‌دهد تا فرزند بداند گوشی تحت کنترل والدین است.
+ */
+class ChildService : Service() {
+
+    companion object {
+        const val CH_FG = "fl_fg"
+        const val CH_ALERT = "fl_alert"
+        const val MSG = "به دستور پدرت گوشی قفل شده ❤️"
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    @Volatile private var running = false
+    private var serverSocket: ServerSocket? = null
+    private var receiverOn = false
+
+    private val seen = LinkedHashMap<String, Long>()
+    private val fails = HashMap<String, Pair<Int, Long>>()
+
+    private val prefs by lazy { Prefs(this) }
+    private val am by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private val dpm by lazy { getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager }
+    private val admin by lazy { ComponentName(this, LockAdmin::class.java) }
+
+    private val relock = Runnable { if (prefs.locked) lockNow() }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (prefs.locked) onScreenOnWhileLocked()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= 26) {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(
+                NotificationChannel(CH_FG, "وضعیت قفل‌یار", NotificationManager.IMPORTANCE_LOW)
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CH_ALERT, "پیام قفل", NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val n = builder(CH_FG)
+            .setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("قفل‌یار فعال است")
+            .setContentText("این گوشی از طرف والدین قابل کنترل است")
+            .setOngoing(true)
+            .build()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(1, n)
+        }
+        if (!running) startServer()
+        if (!receiverOn) {
+            registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON))
+            receiverOn = true
+            if (prefs.locked) lockNow()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        try {
+            serverSocket?.close()
+        } catch (e: Exception) {
+        }
+        if (receiverOn) {
+            try {
+                unregisterReceiver(screenReceiver)
+            } catch (e: Exception) {
+            }
+            receiverOn = false
+        }
+        handler.removeCallbacks(relock)
+        super.onDestroy()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun builder(channel: String): Notification.Builder =
+        if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, channel) else Notification.Builder(this)
+
+    // ---------------- سرور ----------------
+
+    private fun startServer() {
+        running = true
+        Thread {
+            try {
+                val ss = ServerSocket()
+                ss.reuseAddress = true
+                ss.bind(InetSocketAddress(PORT))
+                serverSocket = ss
+                while (running) {
+                    val s = ss.accept()
+                    Thread { handle(s) }.start()
+                }
+            } catch (e: Exception) {
+                running = false
+            }
+        }.start()
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val sb = StringBuilder()
+        while (sb.length < 4096) {
+            val c = input.read()
+            if (c < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (c == '\n'.code) break
+            if (c != '\r'.code) sb.append(c.toChar())
+        }
+        return sb.toString()
+    }
+
+    private fun handle(s: Socket) {
+        try {
+            s.soTimeout = 5000
+            val input = BufferedInputStream(s.getInputStream())
+            readLine(input) ?: return
+            var len = 0
+            var time = ""
+            var sig = ""
+            while (true) {
+                val l = readLine(input) ?: break
+                if (l.isEmpty()) break
+                val i = l.indexOf(':')
+                if (i > 0) {
+                    val k = l.substring(0, i).trim().lowercase()
+                    val v = l.substring(i + 1).trim()
+                    when (k) {
+                        "content-length" -> len = v.toIntOrNull() ?: 0
+                        "x-time" -> time = v
+                        "x-sig" -> sig = v
+                    }
+                }
+            }
+            if (len < 0 || len > 1024) len = 0
+            val buf = ByteArray(len)
+            var read = 0
+            while (read < len) {
+                val n = input.read(buf, read, len - read)
+                if (n < 0) break
+                read += n
+            }
+            val body = String(buf, 0, read, Charsets.UTF_8)
+            val ip = s.inetAddress?.hostAddress ?: ""
+            val result = process(ip, time, sig, body)
+            val bytes = result.second.toByteArray(Charsets.UTF_8)
+            val reason = when (result.first) {
+                200 -> "OK"
+                400 -> "Bad Request"
+                403 -> "Forbidden"
+                409 -> "Conflict"
+                429 -> "Too Many Requests"
+                else -> "Error"
+            }
+            val head = "HTTP/1.1 ${result.first} $reason\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: ${bytes.size}\r\n" +
+                "Connection: close\r\n\r\n"
+            val out = s.getOutputStream()
+            out.write(head.toByteArray(Charsets.UTF_8))
+            out.write(bytes)
+            out.flush()
+        } catch (e: Exception) {
+        } finally {
+            try {
+                s.close()
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    private fun err(msg: String): String = JSONObject().put("ok", false).put("error", msg).toString()
+
+    private fun process(ip: String, time: String, sig: String, body: String): Pair<Int, String> {
+        val now = System.currentTimeMillis()
+        synchronized(this) {
+            val f = fails[ip]
+            if (f != null && f.first >= 5 && now - f.second < 60_000) {
+                return Pair(429, err("too many attempts"))
+            }
+        }
+        val t = time.toLongOrNull()
+        val expected = Util.hmac(prefs.code, "$time|$body")
+        if (t == null || abs(now - t) > 5 * 60_000 || !Util.same(expected, sig)) {
+            synchronized(this) {
+                val f = fails[ip]
+                val cur = if (f == null || now - f.second > 60_000) 1 else f.first + 1
+                fails[ip] = Pair(cur, now)
+            }
+            return Pair(403, err("denied"))
+        }
+        synchronized(this) {
+            val it = seen.entries.iterator()
+            while (it.hasNext()) {
+                if (now - it.next().value > 6 * 60_000) it.remove()
+            }
+            if (seen.containsKey(sig)) return Pair(409, err("replay"))
+            seen[sig] = now
+            fails.remove(ip)
+        }
+        if (!prefs.paired) prefs.paired = true
+
+        val params = HashMap<String, String>()
+        for (part in body.split("&")) {
+            val kv = part.split("=", limit = 2)
+            if (kv.size == 2) params[kv[0]] = kv[1]
+        }
+        when (params["a"] ?: "") {
+            "status" -> {
+            }
+            "volup" -> adjust(AudioManager.ADJUST_RAISE)
+            "voldown" -> adjust(AudioManager.ADJUST_LOWER)
+            "mute" -> mute(true)
+            "unmute" -> mute(false)
+            "vol" -> setVolumePercent(params["v"]?.toIntOrNull() ?: 0)
+            "lock" -> doLock()
+            "unlock" -> doUnlock()
+            else -> return Pair(400, err("bad action"))
+        }
+        return Pair(200, statusJson())
+    }
+
+    // ---------------- صدا ----------------
+
+    private fun adjust(dir: Int) {
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
+        try {
+            am.adjustStreamVolume(AudioManager.STREAM_RING, dir, 0)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun mute(on: Boolean) {
+        val d = if (on) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE
+        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, 0)
+        try {
+            am.adjustStreamVolume(AudioManager.STREAM_RING, d, 0)
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun setVolumePercent(p: Int) {
+        val pct = p.coerceIn(0, 100)
+        mute(false)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, (pct * max / 100.0).roundToInt(), 0)
+        try {
+            val maxR = am.getStreamMaxVolume(AudioManager.STREAM_RING)
+            am.setStreamVolume(AudioManager.STREAM_RING, (pct * maxR / 100.0).roundToInt(), 0)
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---------------- قفل ----------------
+
+    private fun lockNow() {
+        try {
+            if (dpm.isAdminActive(admin)) dpm.lockNow()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun doLock() {
+        prefs.locked = true
+        lockNow()
+    }
+
+    private fun doUnlock() {
+        prefs.locked = false
+        handler.removeCallbacks(relock)
+        try {
+            getSystemService(NotificationManager::class.java).cancel(2)
+        } catch (e: Exception) {
+        }
+    }
+
+    /** وقتی فرزند صفحه را روشن می‌کند: پیام را نشان بده و چند ثانیه بعد دوباره قفل کن */
+    private fun onScreenOnWhileLocked() {
+        showLockMessage()
+        handler.removeCallbacks(relock)
+        handler.postDelayed(relock, 4000)
+    }
+
+    private fun showLockMessage() {
+        val i = Intent(this, LockMessageActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        try {
+            val pi = PendingIntent.getActivity(
+                this, 1, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val n = builder(CH_ALERT)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle(MSG)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setAutoCancel(true)
+                .setFullScreenIntent(pi, true)
+                .build()
+            getSystemService(NotificationManager::class.java).notify(2, n)
+        } catch (e: Exception) {
+        }
+        try {
+            startActivity(i)
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---------------- وضعیت ----------------
+
+    private fun statusJson(): String {
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val st = bi?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return JSONObject()
+            .put("ok", true)
+            .put("vol", cur * 100 / max)
+            .put("muted", am.isStreamMute(AudioManager.STREAM_MUSIC))
+            .put("locked", prefs.locked)
+            .put("battery", if (level >= 0 && scale > 0) level * 100 / scale else -1)
+            .put("charging", charging)
+            .put("screen", pm.isInteractive)
+            .put("admin", dpm.isAdminActive(admin))
+            .toString()
+    }
+}
