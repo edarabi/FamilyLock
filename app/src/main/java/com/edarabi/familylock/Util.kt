@@ -1,6 +1,8 @@
 package com.edarabi.familylock
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.MessageDigest
@@ -13,6 +15,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 const val PORT = 8765
+
+data class ChildEntry(val name: String, val ip: String, val code: String)
 
 object Util {
     fun hmac(key: String, data: String): String {
@@ -104,7 +108,7 @@ class Prefs(ctx: Context) {
             sp.edit().putBoolean("locked", v).apply()
         }
 
-    /** در گوشی پدر: آدرس و کد گوشی فرزند */
+    /** (قدیمی، فقط برای مهاجرت به فهرست چندتایی) */
     var childIp: String
         get() = sp.getString("childIp", "") ?: ""
         set(v) {
@@ -116,6 +120,64 @@ class Prefs(ctx: Context) {
         set(v) {
             sp.edit().putString("childCode", v).apply()
         }
+
+    // ---------------- فهرست چند گوشی فرزند (در گوشی پدر) ----------------
+
+    private fun childrenArr(): JSONArray =
+        try {
+            JSONArray(sp.getString("children", "[]") ?: "[]")
+        } catch (e: Exception) {
+            JSONArray()
+        }
+
+    private fun saveChildrenArr(arr: JSONArray) {
+        sp.edit().putString("children", arr.toString()).apply()
+    }
+
+    fun children(): List<ChildEntry> {
+        val arr = childrenArr()
+        val list = ArrayList<ChildEntry>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            list.add(ChildEntry(o.optString("name"), o.optString("ip"), o.optString("code")))
+        }
+        return list
+    }
+
+    fun addChild(name: String, ip: String, code: String) {
+        val arr = childrenArr()
+        arr.put(JSONObject().put("name", name).put("ip", ip).put("code", code))
+        saveChildrenArr(arr)
+        selectedChild = arr.length() - 1
+    }
+
+    fun updateChild(i: Int, name: String, ip: String, code: String) {
+        val arr = childrenArr()
+        if (i < 0 || i >= arr.length()) return
+        arr.put(i, JSONObject().put("name", name).put("ip", ip).put("code", code))
+        saveChildrenArr(arr)
+    }
+
+    fun removeChild(i: Int) {
+        val arr = childrenArr()
+        val out = JSONArray()
+        for (j in 0 until arr.length()) if (j != i) out.put(arr.get(j))
+        saveChildrenArr(out)
+        if (selectedChild >= out.length()) selectedChild = out.length() - 1
+    }
+
+    var selectedChild: Int
+        get() = sp.getInt("selectedChild", 0)
+        set(v) {
+            sp.edit().putInt("selectedChild", v).apply()
+        }
+
+    /** اگر قبلاً فقط یک گوشی فرزند (روش قدیمی) ثبت شده، آن را به فهرست جدید منتقل کن */
+    fun migrateLegacyChild() {
+        if (children().isEmpty() && childIp.isNotEmpty() && childCode.isNotEmpty()) {
+            addChild("فرزند ۱", childIp, childCode)
+        }
+    }
 
     // ---------------- رمز ورود به برنامه ----------------
 

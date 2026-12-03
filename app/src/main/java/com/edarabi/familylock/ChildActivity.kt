@@ -89,7 +89,7 @@ class ChildActivity : Activity() {
         val et = EditText(this)
         et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         AlertDialog.Builder(this)
-            .setTitle("کد جفت‌سازی را وارد کن")
+            .setTitle("برای تغییر، کد فعلیِ (قبلی) جفت‌سازی را وارد کن")
             .setView(et)
             .setPositiveButton("تأیید") { _, _ ->
                 if (Util.fixDigits(et.text.toString()).trim() == prefs.code) {
@@ -140,6 +140,11 @@ class ChildActivity : Activity() {
                     guarded {
                         prefs.code = Util.newCode()
                         render()
+                        Toast.makeText(
+                            this@ChildActivity,
+                            "کد جدید ساخته شد؛ همین کد را در گوشی پدر هم دوباره وارد کن",
+                            Toast.LENGTH_LONG
+                        ).show()
                     }
                 })
             })
@@ -162,6 +167,7 @@ class ChildActivity : Activity() {
                     guarded {
                         prefs.emergencyCode = Util.newCode()
                         render()
+                        Toast.makeText(this@ChildActivity, "کد اضطراری جدید ساخته شد", Toast.LENGTH_SHORT).show()
                     }
                 })
             })

@@ -1,6 +1,7 @@
 package com.edarabi.familylock
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
@@ -40,6 +41,7 @@ class ParentActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
+        prefs.migrateLegacyChild()
         render()
     }
 
@@ -56,14 +58,17 @@ class ParentActivity : Activity() {
         h.removeCallbacks(poll)
     }
 
-    private fun paired() = prefs.childIp.isNotEmpty() && prefs.childCode.isNotEmpty()
+    private fun current(): ChildEntry? {
+        val list = prefs.children()
+        if (list.isEmpty()) return null
+        if (prefs.selectedChild !in list.indices) prefs.selectedChild = 0
+        return list[prefs.selectedChild]
+    }
 
     private fun send(body: String) {
-        if (!paired()) return
-        val ip = prefs.childIp
-        val code = prefs.childCode
+        val c = current() ?: return
         Thread {
-            val r = Client.call(ip, code, body)
+            val r = Client.call(c.ip, c.code, body)
             runOnUiThread { showStatus(r) }
         }.start()
     }
@@ -98,7 +103,7 @@ class ParentActivity : Activity() {
     }
 
     private fun render() {
-        if (paired()) renderPanel() else renderForm()
+        if (prefs.children().isEmpty()) renderForm(null) else renderPanel()
     }
 
     private fun changeRole() {
@@ -107,53 +112,73 @@ class ParentActivity : Activity() {
         finish()
     }
 
-    private fun renderForm() {
-        connView = null
-        warnView = null
-        battWarnView = null
-        volV = null
-        lockV = null
-        screenV = null
-        battV = null
-        schedView = null
-        logView = null
-        seek = null
+    // ---------------- افزودن / ویرایش گوشی فرزند ----------------
 
+    private fun renderForm(editIndex: Int?) {
+        connView = null; warnView = null; battWarnView = null
+        volV = null; lockV = null; screenV = null; battV = null
+        schedView = null; logView = null; seek = null
+
+        val list = prefs.children()
+        val existing = editIndex?.let { if (it in list.indices) list[it] else null }
+
+        val nameEdit = uiInput("اسم این گوشی (مثلاً پسر بزرگ)")
+        nameEdit.setText(existing?.name ?: "")
         val ipEdit = uiInput("آدرس گوشی فرزند، مثل 192.168.1.20")
-        ipEdit.setText(prefs.childIp)
+        ipEdit.setText(existing?.ip ?: "")
         val codeEdit = uiInput("کد جفت‌سازی ۸ رقمی")
         codeEdit.inputType = InputType.TYPE_CLASS_NUMBER
+        codeEdit.setText(existing?.code ?: "")
 
-        setContentView(screen("اتصال به گوشی فرزند", "فقط یک بار لازم است") {
-            addView(uiCard {
-                addView(uiText("۱. روی گوشی فرزند برنامه را در حالت «فرزند» باز کن.", 15f, top = 0))
-                addView(uiText("۲. آدرس و کد ۸ رقمی همان‌جا نوشته شده؛ اینجا وارد کن.", 15f))
-                addView(uiText("۳. هر دو گوشی باید به یک وای‌فای وصل باشند.", 15f))
-            })
-            addView(uiCard {
-                addView(ipEdit)
-                addView(codeEdit)
-                addView(uiButton("ذخیره و اتصال") {
-                    val ip = Util.fixDigits(ipEdit.text.toString()).trim()
-                    val code = Util.fixDigits(codeEdit.text.toString()).trim()
-                    if (!Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(ip) || code.length != 8) {
-                        Toast.makeText(this@ParentActivity, "آدرس یا کد درست نیست", Toast.LENGTH_SHORT).show()
-                    } else {
-                        prefs.childIp = ip
-                        prefs.childCode = code
-                        render()
-                        send("a=status")
-                    }
+        setContentView(
+            screen(
+                if (existing != null) "ویرایش گوشی فرزند" else "افزودن گوشی فرزند",
+                "فقط یک بار برای هر گوشی لازم است"
+            ) {
+                addView(uiCard {
+                    addView(uiText("۱. روی گوشی فرزند برنامه را در حالت «فرزند» باز کن.", 15f, top = 0))
+                    addView(uiText("۲. آدرس و کد ۸ رقمی همان‌جا نوشته شده؛ اینجا وارد کن.", 15f))
+                    addView(uiText("۳. هر دو گوشی باید به یک وای‌فای وصل باشند.", 15f))
                 })
-            })
-            addView(uiButton("درباره سازنده", ST_SOFT) {
-                startActivity(Intent(this@ParentActivity, AboutActivity::class.java))
-            })
-            addView(uiButton("تغییر نقش این گوشی", ST_SOFT) { changeRole() })
-        })
+                addView(uiCard {
+                    addView(nameEdit)
+                    addView(ipEdit)
+                    addView(codeEdit)
+                    addView(uiButton("ذخیره") {
+                        val nm = nameEdit.text.toString().trim().ifEmpty { "فرزند ${list.size + 1}" }
+                        val ip = Util.fixDigits(ipEdit.text.toString()).trim()
+                        val code = Util.fixDigits(codeEdit.text.toString()).trim()
+                        if (!Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(ip) || code.length != 8) {
+                            Toast.makeText(this@ParentActivity, "آدرس یا کد درست نیست", Toast.LENGTH_SHORT).show()
+                        } else {
+                            if (existing != null && editIndex != null) {
+                                prefs.updateChild(editIndex, nm, ip, code)
+                                prefs.selectedChild = editIndex
+                            } else {
+                                prefs.addChild(nm, ip, code)
+                            }
+                            render()
+                            send("a=status")
+                        }
+                    })
+                })
+                if (list.isNotEmpty()) {
+                    addView(uiButton("انصراف", ST_SOFT) { render() })
+                }
+                addView(uiButton("درباره سازنده", ST_SOFT) {
+                    startActivity(Intent(this@ParentActivity, AboutActivity::class.java))
+                })
+                addView(uiButton("تغییر نقش این گوشی", ST_SOFT) { changeRole() })
+            }
+        )
     }
 
+    // ---------------- پنل کنترل ----------------
+
     private fun renderPanel() {
+        val list = prefs.children()
+        val cur = current() ?: return
+
         val chip = uiChip("در حال اتصال…", Pal.AMBER_SOFT, Pal.AMBER)
         connView = chip
         val warn = uiChip("⚠️ مجوز «مدیر دستگاه» روی گوشی فرزند فعال نیست؛ قفل کار نمی‌کند.", Pal.AMBER_SOFT, Pal.AMBER)
@@ -167,10 +192,7 @@ class ParentActivity : Activity() {
         val (t2, v2) = uiTile("🔒", "قفل")
         val (t3, v3) = uiTile("📱", "صفحه")
         val (t4, v4) = uiTile("🔋", "باتری")
-        volV = v1
-        lockV = v2
-        screenV = v3
-        battV = v4
+        volV = v1; lockV = v2; screenV = v3; battV = v4
 
         val sb = SeekBar(this)
         sb.max = 100
@@ -179,9 +201,7 @@ class ParentActivity : Activity() {
         sb.thumbTintList = ColorStateList.valueOf(Pal.PRIMARY)
         sb.setPadding(dp(20), dp(16), dp(20), dp(8))
         sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-            }
-
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
             override fun onStartTrackingTouch(seekBar: SeekBar?) {
                 dragging = true
             }
@@ -202,10 +222,42 @@ class ParentActivity : Activity() {
         val lv = uiText("—", 13f, color = Pal.MUTED)
         logView = lv
 
-        setContentView(screen("کنترل گوشی فرزند", prefs.childIp) {
+        setContentView(screen("کنترل گوشی فرزند", cur.name) {
             addView(chip)
             addView(warn)
             addView(battWarn)
+
+            addView(uiCard {
+                addView(uiText("👨‍👩‍👧‍👦 گوشی‌های فرزند", 17f, true, top = 0))
+                for ((i, c) in list.withIndex()) {
+                    val sel = i == prefs.selectedChild
+                    addView(uiText((if (sel) "✅ " else "📱 ") + c.name, 16f, sel, top = 12))
+                    addView(uiRow(
+                        uiButton(if (sel) "در حال نمایش" else "نمایش و کنترل این گوشی", if (sel) ST_OK else ST_SOFT) {
+                            prefs.selectedChild = i
+                            render()
+                            send("a=status")
+                        },
+                        uiButton("✏️ ویرایش", ST_SOFT) { renderForm(i) }
+                    ))
+                }
+                addView(uiButton("➕ افزودن گوشی فرزند جدید", ST_SOFT) { renderForm(null) })
+                if (list.size > 1) {
+                    addView(uiButton("🗑️ حذف «${cur.name}»", ST_DANGER) {
+                        AlertDialog.Builder(this@ParentActivity)
+                            .setTitle("حذف گوشی فرزند")
+                            .setMessage("مطمئنی «${cur.name}» از فهرست حذف شود؟")
+                            .setPositiveButton("حذف") { _, _ ->
+                                prefs.removeChild(prefs.selectedChild)
+                                render()
+                                send("a=status")
+                            }
+                            .setNegativeButton("انصراف", null)
+                            .show()
+                    })
+                }
+            })
+
             addView(uiRow(t1, t2))
             addView(uiRow(t3, t4))
 
@@ -251,11 +303,6 @@ class ParentActivity : Activity() {
                 addView(lv)
             })
 
-            addView(uiButton("تغییر مشخصات گوشی فرزند", ST_SOFT) {
-                prefs.childIp = ""
-                prefs.childCode = ""
-                render()
-            })
             addView(uiButton("درباره سازنده", ST_SOFT) {
                 startActivity(Intent(this@ParentActivity, AboutActivity::class.java))
             })
