@@ -13,7 +13,10 @@ data class Status(
     val battery: Int = -1,
     val charging: Boolean = false,
     val screen: Boolean = false,
-    val admin: Boolean = true
+    val admin: Boolean = true,
+    val schedStart: Int = -1,
+    val schedEnd: Int = -1,
+    val log: List<String> = emptyList()
 )
 
 /** سمت گوشی پدر: ارسال فرمان امضاشده به گوشی فرزند */
@@ -37,6 +40,9 @@ object Client {
             c.disconnect()
             if (resp == 200) {
                 val j = JSONObject(text)
+                val logArr = ArrayList<String>()
+                val arr = j.optJSONArray("log")
+                if (arr != null) for (i in 0 until arr.length()) logArr.add(arr.getString(i))
                 return Status(
                     ok = true,
                     vol = j.optInt("vol"),
@@ -45,7 +51,10 @@ object Client {
                     battery = j.optInt("battery", -1),
                     charging = j.optBoolean("charging"),
                     screen = j.optBoolean("screen"),
-                    admin = j.optBoolean("admin", true)
+                    admin = j.optBoolean("admin", true),
+                    schedStart = j.optInt("schedStart", -1),
+                    schedEnd = j.optInt("schedEnd", -1),
+                    log = logArr
                 )
             }
             val msg = when (resp) {

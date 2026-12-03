@@ -19,12 +19,14 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -44,6 +46,8 @@ class ChildService : Service() {
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
     private var receiverOn = false
+    private var tickerStarted = false
+    private var lastEffectiveLocked = false
 
     private val seen = LinkedHashMap<String, Long>()
     private val fails = HashMap<String, Pair<Int, Long>>()
@@ -53,11 +57,18 @@ class ChildService : Service() {
     private val dpm by lazy { getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager }
     private val admin by lazy { ComponentName(this, LockAdmin::class.java) }
 
-    private val relock = Runnable { if (prefs.locked) lockNow() }
+    private val relock = Runnable { if (effectiveLocked()) lockNow() }
+
+    private val scheduleTick = object : Runnable {
+        override fun run() {
+            evaluateSchedule()
+            handler.postDelayed(this, 60_000)
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (prefs.locked) onScreenOnWhileLocked()
+            if (effectiveLocked()) onScreenOnWhileLocked()
         }
     }
 
@@ -92,7 +103,12 @@ class ChildService : Service() {
         if (!receiverOn) {
             registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON))
             receiverOn = true
-            if (prefs.locked) lockNow()
+            if (effectiveLocked()) lockNow()
+        }
+        if (!tickerStarted) {
+            tickerStarted = true
+            lastEffectiveLocked = effectiveLocked()
+            handler.post(scheduleTick)
         }
         return START_STICKY
     }
@@ -111,6 +127,7 @@ class ChildService : Service() {
             receiverOn = false
         }
         handler.removeCallbacks(relock)
+        handler.removeCallbacks(scheduleTick)
         super.onDestroy()
     }
 
@@ -254,6 +271,17 @@ class ChildService : Service() {
             "vol" -> setVolumePercent(params["v"]?.toIntOrNull() ?: 0)
             "lock" -> doLock()
             "unlock" -> doUnlock()
+            "schedule" -> {
+                val s = params["s"]?.toIntOrNull() ?: -1
+                val e = params["e"]?.toIntOrNull() ?: -1
+                prefs.schedStart = if (s in 0..23) s else -1
+                prefs.schedEnd = if (e in 0..23) e else -1
+                prefs.addLog(
+                    if (prefs.schedStart >= 0) "زمان‌بندی تنظیم شد (${prefs.schedStart} تا ${prefs.schedEnd})"
+                    else "زمان‌بندی غیرفعال شد"
+                )
+                evaluateSchedule()
+            }
             else -> return Pair(400, err("bad action"))
         }
         return Pair(200, statusJson())
@@ -301,11 +329,13 @@ class ChildService : Service() {
 
     private fun doLock() {
         prefs.locked = true
+        prefs.addLog("قفل شد (دستور پدر)")
         lockNow()
     }
 
     private fun doUnlock() {
         prefs.locked = false
+        prefs.addLog("باز شد (دستور پدر)")
         handler.removeCallbacks(relock)
         try {
             getSystemService(NotificationManager::class.java).cancel(2)
@@ -344,6 +374,27 @@ class ChildService : Service() {
         }
     }
 
+    // ---------------- زمان‌بندی خودکار ----------------
+
+    private fun inSchedule(): Boolean {
+        val s = prefs.schedStart
+        val e = prefs.schedEnd
+        if (s < 0 || e < 0) return false
+        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        return if (s <= e) h in s until e else (h >= s || h < e)
+    }
+
+    private fun effectiveLocked(): Boolean = prefs.locked || inSchedule()
+
+    private fun evaluateSchedule() {
+        val eff = effectiveLocked()
+        if (eff && !lastEffectiveLocked) {
+            lockNow()
+            if (!prefs.locked) prefs.addLog("قفل خودکار (زمان‌بندی)")
+        }
+        lastEffectiveLocked = eff
+    }
+
     // ---------------- وضعیت ----------------
 
     private fun statusJson(): String {
@@ -364,6 +415,9 @@ class ChildService : Service() {
             .put("charging", charging)
             .put("screen", pm.isInteractive)
             .put("admin", dpm.isAdminActive(admin))
+            .put("schedStart", prefs.schedStart)
+            .put("schedEnd", prefs.schedEnd)
+            .put("log", JSONArray(prefs.logList()))
             .toString()
     }
 }

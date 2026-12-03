@@ -56,6 +56,30 @@ class ChildActivity : Activity() {
 
     private fun mark(ok: Boolean) = if (ok) "✅ " else "⚠️ "
 
+    private fun style(ok: Boolean) = if (ok) ST_OK else ST_WARN
+
+    // ---------------- ظاهر آیکون (بدون مخفی‌کردن کامل) ----------------
+
+    private fun aliasComponent(name: String) = ComponentName(packageName, "$packageName.$name")
+
+    private fun disguiseOn(): Boolean =
+        packageManager.getComponentEnabledSetting(aliasComponent("LauncherDisguise")) ==
+            PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+
+    private fun setDisguise(on: Boolean) {
+        val pm = packageManager
+        pm.setComponentEnabledSetting(
+            aliasComponent("LauncherDefault"),
+            if (on) PackageManager.COMPONENT_ENABLED_STATE_DISABLED else PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+            PackageManager.DONT_KILL_APP
+        )
+        pm.setComponentEnabledSetting(
+            aliasComponent("LauncherDisguise"),
+            if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+            PackageManager.DONT_KILL_APP
+        )
+    }
+
     /** وقتی گوشی پدر قبلاً وصل شده، تغییرات حساس فقط با کد جفت‌سازی ممکن است */
     private fun guarded(action: () -> Unit) {
         if (!prefs.paired) {
@@ -80,61 +104,130 @@ class ChildActivity : Activity() {
 
     private fun render() {
         val ip = Util.localIp()
-        setContentView(screen {
-            addView(uiText("گوشی فرزند", 26f, true))
-            addView(uiText("این گوشی از طریق گوشی پدر (روی همین وای‌فای) کنترل می‌شود. اعلان «قفل‌یار فعال است» همیشه نمایش داده می‌شود.", 15f))
-            addView(uiText("آدرس این گوشی در شبکه:", 15f))
-            addView(uiText(if (ip.isEmpty()) "به وای‌فای وصل نیست" else ip, 28f, true, center = true, ltr = true))
+        val a = adminOk()
+        val o = overlayOk()
+        val b = batteryOk()
+        val n = notifOk()
+        val count = listOf(a, o, b, n).count { it }
+        val dis = disguiseOn()
 
-            if (prefs.paired) {
-                addView(uiText("✅ گوشی پدر جفت شده است. کد برای امنیت پنهان شد.", 16f, true))
-            } else {
-                addView(uiText("کد جفت‌سازی (این کد را در گوشی پدر وارد کن):", 15f))
-                addView(uiText(prefs.code, 36f, true, center = true, ltr = true))
-            }
-            addView(uiButton("ساخت کد جدید") {
-                guarded {
-                    prefs.code = Util.newCode()
-                    render()
-                }
+        setContentView(screen("گوشی فرزند 🧒", "این گوشی از طرف گوشی پدر کنترل می‌شود") {
+            addView(uiCard {
+                addView(uiText("📡 آدرس این گوشی در شبکه", 14f, color = Pal.MUTED, top = 0))
+                addView(
+                    uiText(
+                        if (ip.isEmpty()) "به وای‌فای وصل نیست" else ip,
+                        if (ip.isEmpty()) 18f else 28f, true,
+                        center = true, ltr = ip.isNotEmpty(), color = Pal.PRIMARY, top = 6
+                    )
+                )
             })
 
-            addView(uiText("مجوزهای لازم (همه باید ✅ باشند):", 17f, true))
-            addView(uiButton(mark(adminOk()) + "مجوز قفل صفحه (مدیر دستگاه)") {
-                if (adminOk()) {
-                    Toast.makeText(this@ChildActivity, "فعال است", Toast.LENGTH_SHORT).show()
+            addView(uiCard {
+                if (prefs.paired) {
+                    addView(uiText("🔐 کد جفت‌سازی", 14f, color = Pal.MUTED, top = 0))
+                    addView(uiChip("✅ گوشی پدر جفت شده است؛ کد برای امنیت پنهان شد", Pal.GREEN_SOFT, Pal.GREEN))
                 } else {
-                    val i = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
-                    i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminName())
-                    i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "برای اینکه پدر بتواند صفحه را قفل کند")
-                    startActivity(i)
-                }
-            })
-            addView(uiButton(mark(overlayOk()) + "نمایش روی سایر برنامه‌ها (برای پیام قفل)") {
-                try {
-                    startActivity(
-                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                    addView(uiText("🔐 این کد را در گوشی پدر وارد کن", 14f, color = Pal.MUTED, top = 0))
+                    addView(
+                        uiText(
+                            prefs.code.chunked(4).joinToString("  "),
+                            34f, true, center = true, ltr = true, color = Pal.TEXT, top = 6
+                        )
                     )
-                } catch (e: Exception) {
-                    startActivity(Intent(Settings.ACTION_SETTINGS))
                 }
-            })
-            addView(uiButton(mark(batteryOk()) + "اجازه کار در پس‌زمینه (باتری)") {
-                try {
-                    startActivity(
-                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
-                    )
-                } catch (e: Exception) {
-                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                }
-            })
-            addView(uiButton(mark(notifOk()) + "اجازه اعلان‌ها") {
-                if (Build.VERSION.SDK_INT >= 33) {
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-                }
+                addView(uiButton("ساخت کد جدید", ST_SOFT) {
+                    guarded {
+                        prefs.code = Util.newCode()
+                        render()
+                    }
+                })
             })
 
-            addView(uiButton("تغییر نقش این گوشی") {
+            addView(uiCard {
+                addView(uiText("🆘 کد اضطراری باز کردن قفل", 14f, color = Pal.MUTED, top = 0))
+                addView(
+                    uiText(
+                        "این کد روی صفحه قفل همین گوشی کار می‌کند، بدون نیاز به گوشی پدر. فقط به فرد قابل‌اعتماد (مثل مادر) بده.",
+                        13f, color = Pal.MUTED
+                    )
+                )
+                addView(
+                    uiText(
+                        prefs.emergencyCode.chunked(4).joinToString("  "),
+                        28f, true, center = true, ltr = true, top = 6
+                    )
+                )
+                addView(uiButton("ساخت کد اضطراری جدید", ST_SOFT) {
+                    guarded {
+                        prefs.emergencyCode = Util.newCode()
+                        render()
+                    }
+                })
+            })
+
+            addView(uiCard {
+                addView(uiText("🎭 ظاهر آیکون برنامه", 17f, true, top = 0))
+                addView(
+                    uiText(
+                        "با فعال‌کردن این گزینه، آیکون و نام برنامه به یک اسم خنثی («${getString(R.string.disguise_name)}») تغییر می‌کند تا کمتر جلب توجه کند. اعلان «قفل‌یار فعال است» باز هم همیشه دیده می‌شود.",
+                        13f, color = Pal.MUTED
+                    )
+                )
+                addView(uiButton(mark(dis) + "ظاهر خنثی برای آیکون", style(dis)) {
+                    guarded {
+                        setDisguise(!dis)
+                        render()
+                    }
+                })
+            })
+
+            addView(uiCard {
+                addView(uiText("مجوزهای لازم", 17f, true, top = 0))
+                if (count == 4) {
+                    addView(uiChip("✅ همه مجوزها فعال است", Pal.GREEN_SOFT, Pal.GREEN))
+                } else {
+                    addView(uiChip("⚠️ $count از ۴ مجوز فعال است", Pal.AMBER_SOFT, Pal.AMBER))
+                }
+                addView(uiButton(mark(a) + "مجوز قفل صفحه (مدیر دستگاه)", style(a)) {
+                    if (adminOk()) {
+                        Toast.makeText(this@ChildActivity, "فعال است", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val i = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                        i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, adminName())
+                        i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "برای اینکه پدر بتواند صفحه را قفل کند")
+                        startActivity(i)
+                    }
+                })
+                addView(uiButton(mark(o) + "نمایش روی سایر برنامه‌ها (پیام قفل)", style(o)) {
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                        )
+                    } catch (e: Exception) {
+                        startActivity(Intent(Settings.ACTION_SETTINGS))
+                    }
+                })
+                addView(uiButton(mark(b) + "اجازه کار در پس‌زمینه (باتری)", style(b)) {
+                    try {
+                        startActivity(
+                            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                        )
+                    } catch (e: Exception) {
+                        startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                    }
+                })
+                addView(uiButton(mark(n) + "اجازه اعلان‌ها", style(n)) {
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                    }
+                })
+            })
+
+            addView(uiButton("درباره سازنده", ST_SOFT) {
+                startActivity(Intent(this@ChildActivity, AboutActivity::class.java))
+            })
+            addView(uiButton("تغییر نقش این گوشی", ST_SOFT) {
                 guarded {
                     stopService(Intent(this@ChildActivity, ChildService::class.java))
                     prefs.role = ""

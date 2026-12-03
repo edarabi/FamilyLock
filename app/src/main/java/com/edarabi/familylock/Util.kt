@@ -5,7 +5,10 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
 import java.util.Collections
+import java.util.Date
+import java.util.Locale
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
@@ -66,6 +69,7 @@ object Util {
 
 class Prefs(ctx: Context) {
     private val sp = ctx.applicationContext.getSharedPreferences("fl", Context.MODE_PRIVATE)
+    private val pinSalt = "familylock-pin-salt-v1"
 
     var role: String
         get() = sp.getString("role", "") ?: ""
@@ -112,4 +116,65 @@ class Prefs(ctx: Context) {
         set(v) {
             sp.edit().putString("childCode", v).apply()
         }
+
+    // ---------------- رمز ورود به برنامه ----------------
+
+    var pinHash: String
+        get() = sp.getString("pinHash", "") ?: ""
+        set(v) {
+            sp.edit().putString("pinHash", v).apply()
+        }
+
+    val pinSet: Boolean get() = pinHash.isNotEmpty()
+
+    fun setPin(raw: String) {
+        pinHash = Util.hmac(pinSalt, raw)
+    }
+
+    fun checkPin(raw: String): Boolean =
+        pinHash.isNotEmpty() && Util.same(pinHash, Util.hmac(pinSalt, raw))
+
+    // ---------------- کد اضطراری باز کردن قفل (روی خود گوشی فرزند) ----------------
+
+    var emergencyCode: String
+        get() {
+            var c = sp.getString("emergencyCode", "") ?: ""
+            if (c.isEmpty()) {
+                c = Util.newCode()
+                sp.edit().putString("emergencyCode", c).apply()
+            }
+            return c
+        }
+        set(v) {
+            sp.edit().putString("emergencyCode", v).apply()
+        }
+
+    // ---------------- زمان‌بندی قفل خودکار (روی گوشی فرزند) ----------------
+
+    var schedStart: Int
+        get() = sp.getInt("schedStart", -1)
+        set(v) {
+            sp.edit().putInt("schedStart", v).apply()
+        }
+
+    var schedEnd: Int
+        get() = sp.getInt("schedEnd", -1)
+        set(v) {
+            sp.edit().putInt("schedEnd", v).apply()
+        }
+
+    // ---------------- فعالیت‌های اخیر ----------------
+
+    fun addLog(text: String) {
+        val ts = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        val cur = logList().toMutableList()
+        cur.add(0, "$ts $text")
+        while (cur.size > 8) cur.removeAt(cur.size - 1)
+        sp.edit().putString("log", cur.joinToString("\n")).apply()
+    }
+
+    fun logList(): List<String> {
+        val s = sp.getString("log", "") ?: ""
+        return if (s.isEmpty()) emptyList() else s.split("\n")
+    }
 }
