@@ -29,6 +29,8 @@ class ParentActivity : Activity() {
     private var seek: SeekBar? = null
     private var dragging = false
     private var polling = false
+    private var discovering = false
+    private var lastAutoDiscovery = 0L
 
     private val poll = object : Runnable {
         override fun run() {
@@ -79,6 +81,7 @@ class ParentActivity : Activity() {
             cv.text = "❌ " + r.error
             cv.background = uiBg(Pal.RED_SOFT, 20)
             cv.setTextColor(Pal.RED)
+            maybeAutoDiscover()
             return
         }
         cv.text = "✅ متصل به گوشی فرزند"
@@ -104,6 +107,38 @@ class ParentActivity : Activity() {
 
     private fun render() {
         if (prefs.children().isEmpty()) renderForm(null) else renderPanel()
+    }
+
+    /** وقتی اتصال با آدرس ذخیره‌شده شکست خورد، خودکار (و با فاصله، نه هر بار) دنبال آدرس تازه بگرد */
+    private fun maybeAutoDiscover() {
+        if (discovering) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoDiscovery < 15_000) return
+        lastAutoDiscovery = now
+        discoverNow(silent = true)
+    }
+
+    private fun discoverNow(silent: Boolean) {
+        val idx = prefs.selectedChild
+        val list = prefs.children()
+        if (idx !in list.indices || discovering) return
+        val c = list[idx]
+        discovering = true
+        if (!silent) Toast.makeText(this, "در حال جست‌وجوی گوشی فرزند در شبکه…", Toast.LENGTH_SHORT).show()
+        var found = false
+        Discovery.find(this, c.code, 5000, onFound = { ip ->
+            found = true
+            if (ip != c.ip) {
+                prefs.updateChild(idx, c.name, ip, c.code)
+                Toast.makeText(this, "آدرس «${c.name}» خودکار پیدا و ذخیره شد", Toast.LENGTH_SHORT).show()
+                send("a=status")
+            }
+        }, onDone = {
+            discovering = false
+            if (!silent && !found) {
+                Toast.makeText(this, "گوشی فرزند در شبکه پیدا نشد؛ هر دو گوشی باید یک وای‌فای باشند", Toast.LENGTH_LONG).show()
+            }
+        })
     }
 
     private fun changeRole() {
@@ -240,6 +275,9 @@ class ParentActivity : Activity() {
                         },
                         uiButton("✏️ ویرایش", ST_SOFT) { renderForm(i) }
                     ))
+                    if (sel) {
+                        addView(uiButton("🔎 پیدا کردن خودکار آدرس", ST_SOFT) { discoverNow(silent = false) })
+                    }
                 }
                 addView(uiButton("➕ افزودن گوشی فرزند جدید", ST_SOFT) { renderForm(null) })
                 if (list.size > 1) {

@@ -13,6 +13,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
@@ -48,6 +50,9 @@ class ChildService : Service() {
     private var receiverOn = false
     private var tickerStarted = false
     private var lastEffectiveLocked = false
+    private var nsdManager: NsdManager? = null
+    private var nsdListener: NsdManager.RegistrationListener? = null
+    private var nsdRegisteredCode: String? = null
 
     private val seen = LinkedHashMap<String, Long>()
     private val fails = HashMap<String, Pair<Int, Long>>()
@@ -110,7 +115,41 @@ class ChildService : Service() {
             lastEffectiveLocked = effectiveLocked()
             handler.post(scheduleTick)
         }
+        ensureNsdRegistered()
         return START_STICKY
+    }
+
+    /** این گوشی را روی شبکه محلی اعلام کن تا گوشی پدر خودش IP را پیدا کند، بدون نیاز به وارد کردن دستی */
+    private fun ensureNsdRegistered() {
+        if (nsdRegisteredCode == prefs.code && nsdListener != null) return
+        val mgr = (getSystemService(Context.NSD_SERVICE) as? NsdManager) ?: return
+        nsdManager = mgr
+        nsdListener?.let {
+            try {
+                mgr.unregisterService(it)
+            } catch (e: Exception) {
+            }
+        }
+        val info = NsdServiceInfo()
+        info.serviceName = "FamilyLock"
+        info.serviceType = "_familylock._tcp."
+        info.port = PORT
+        try {
+            info.setAttribute("h", Discovery.attr(prefs.code))
+        } catch (e: Exception) {
+        }
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(si: NsdServiceInfo) {}
+            override fun onRegistrationFailed(si: NsdServiceInfo, errorCode: Int) {}
+            override fun onServiceUnregistered(si: NsdServiceInfo) {}
+            override fun onUnregistrationFailed(si: NsdServiceInfo, errorCode: Int) {}
+        }
+        try {
+            mgr.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener)
+            nsdListener = listener
+            nsdRegisteredCode = prefs.code
+        } catch (e: Exception) {
+        }
     }
 
     override fun onDestroy() {
@@ -128,6 +167,12 @@ class ChildService : Service() {
         }
         handler.removeCallbacks(relock)
         handler.removeCallbacks(scheduleTick)
+        nsdListener?.let {
+            try {
+                nsdManager?.unregisterService(it)
+            } catch (e: Exception) {
+            }
+        }
         super.onDestroy()
     }
 
@@ -347,7 +392,8 @@ class ChildService : Service() {
     private fun onScreenOnWhileLocked() {
         showLockMessage()
         handler.removeCallbacks(relock)
-        handler.postDelayed(relock, 4000)
+        // ۳۰ ثانیه فرصت تا پیام دیده شود و در صورت نیاز کد اضطراری زده شود
+        handler.postDelayed(relock, 30_000)
     }
 
     private fun showLockMessage() {
