@@ -202,13 +202,36 @@ class Prefs(ctx: Context) {
         get() {
             var c = sp.getString("emergencyCode", "") ?: ""
             if (c.isEmpty()) {
-                c = Util.newCode()
+                // پیش‌فرض ساده؛ پدر می‌تواند از گوشی خودش آن را عوض کند
+                c = "000000"
                 sp.edit().putString("emergencyCode", c).apply()
             }
             return c
         }
         set(v) {
             sp.edit().putString("emergencyCode", v).apply()
+        }
+
+    // ---------------- پیامی که روی صفحه قفل نشان داده می‌شود (علت آخرین قفل) ----------------
+
+    var lockMessage: String
+        get() = sp.getString("lockMessage", "") ?: ""
+        set(v) {
+            sp.edit().putString("lockMessage", v).apply()
+        }
+
+    // ---------------- تایمر محدودیت زمانی استفاده ----------------
+
+    var timerActive: Boolean
+        get() = sp.getBoolean("timerActive", false)
+        set(v) {
+            sp.edit().putBoolean("timerActive", v).apply()
+        }
+
+    var timerEndAt: Long
+        get() = sp.getLong("timerEndAt", 0L)
+        set(v) {
+            sp.edit().putLong("timerEndAt", v).apply()
         }
 
     // ---------------- زمان‌بندی قفل خودکار (روی گوشی فرزند) ----------------

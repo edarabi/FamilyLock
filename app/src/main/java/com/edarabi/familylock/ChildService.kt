@@ -42,6 +42,8 @@ class ChildService : Service() {
         const val CH_FG = "fl_fg"
         const val CH_ALERT = "fl_alert"
         const val MSG = "به دستور پدرت گوشی قفل شده ❤️"
+        const val MSG_TIMER = "⏳ مدت مجاز استفاده از گوشی به پایان رسیده"
+        const val MSG_SCHEDULE = "🌙 طبق برنامه زمانی، الان وقت استفاده از گوشی نیست"
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -66,8 +68,9 @@ class ChildService : Service() {
 
     private val scheduleTick = object : Runnable {
         override fun run() {
+            checkUsageTimer()
             evaluateSchedule()
-            handler.postDelayed(this, 60_000)
+            handler.postDelayed(this, 20_000)
         }
     }
 
@@ -316,6 +319,24 @@ class ChildService : Service() {
             "vol" -> setVolumePercent(params["v"]?.toIntOrNull() ?: 0)
             "lock" -> doLock()
             "unlock" -> doUnlock()
+            "timer" -> {
+                val m = params["m"]?.toIntOrNull() ?: 0
+                if (m <= 0) {
+                    prefs.timerActive = false
+                    prefs.addLog("تایمر استفاده لغو شد")
+                } else {
+                    prefs.timerActive = true
+                    prefs.timerEndAt = System.currentTimeMillis() + m * 60_000L
+                    prefs.addLog("تایمر استفاده: $m دقیقه تنظیم شد")
+                }
+            }
+            "setemg" -> {
+                val v = Util.fixDigits(params["c"] ?: "").trim()
+                if (v.isNotEmpty()) {
+                    prefs.emergencyCode = v
+                    prefs.addLog("کد اضطراری توسط پدر تغییر کرد")
+                }
+            }
             "schedule" -> {
                 val s = params["s"]?.toIntOrNull() ?: -1
                 val e = params["e"]?.toIntOrNull() ?: -1
@@ -373,9 +394,21 @@ class ChildService : Service() {
     }
 
     private fun doLock() {
+        prefs.lockMessage = MSG
         prefs.locked = true
         prefs.addLog("قفل شد (دستور پدر)")
         lockNow()
+    }
+
+    private fun checkUsageTimer() {
+        if (prefs.timerActive && System.currentTimeMillis() >= prefs.timerEndAt) {
+            prefs.timerActive = false
+            prefs.lockMessage = MSG_TIMER
+            prefs.locked = true
+            prefs.addLog("قفل خودکار (پایان زمان مجاز استفاده)")
+            lockNow()
+            lastEffectiveLocked = true
+        }
     }
 
     private fun doUnlock() {
@@ -397,7 +430,9 @@ class ChildService : Service() {
     }
 
     private fun showLockMessage() {
+        val msg = prefs.lockMessage.ifEmpty { MSG }
         val i = Intent(this, LockMessageActivity::class.java)
+            .putExtra("msg", msg)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         try {
             val pi = PendingIntent.getActivity(
@@ -405,7 +440,7 @@ class ChildService : Service() {
             )
             val n = builder(CH_ALERT)
                 .setSmallIcon(R.drawable.ic_stat)
-                .setContentTitle(MSG)
+                .setContentTitle(msg)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setCategory(Notification.CATEGORY_ALARM)
                 .setAutoCancel(true)
@@ -435,8 +470,11 @@ class ChildService : Service() {
     private fun evaluateSchedule() {
         val eff = effectiveLocked()
         if (eff && !lastEffectiveLocked) {
+            if (!prefs.locked) {
+                prefs.lockMessage = MSG_SCHEDULE
+                prefs.addLog("قفل خودکار (زمان‌بندی)")
+            }
             lockNow()
-            if (!prefs.locked) prefs.addLog("قفل خودکار (زمان‌بندی)")
         }
         lastEffectiveLocked = eff
     }
@@ -464,6 +502,10 @@ class ChildService : Service() {
             .put("schedStart", prefs.schedStart)
             .put("schedEnd", prefs.schedEnd)
             .put("log", JSONArray(prefs.logList()))
+            .put(
+                "timerLeft",
+                if (prefs.timerActive) ((prefs.timerEndAt - System.currentTimeMillis()) / 60_000L).toInt().coerceAtLeast(0) else -1
+            )
             .toString()
     }
 }

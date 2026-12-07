@@ -26,6 +26,7 @@ class ParentActivity : Activity() {
     private var battV: TextView? = null
     private var schedView: TextView? = null
     private var logView: TextView? = null
+    private var timerView: TextView? = null
     private var seek: SeekBar? = null
     private var dragging = false
     private var polling = false
@@ -70,7 +71,7 @@ class ParentActivity : Activity() {
     private fun send(body: String) {
         val c = current() ?: return
         Thread {
-            val r = Client.call(c.ip, c.code, body)
+            val r = Client.call(this, c.ip, c.code, body)
             runOnUiThread { showStatus(r) }
         }.start()
     }
@@ -100,6 +101,7 @@ class ParentActivity : Activity() {
             "فعال: هر شب ساعت ${r.schedStart} تا ${r.schedEnd} قفل می‌شود"
         else "غیرفعال"
         logView?.text = if (r.log.isEmpty()) "فعالیتی ثبت نشده" else r.log.joinToString("\n")
+        timerView?.text = if (r.timerLeft >= 0) "فعال: ${r.timerLeft} دقیقه تا پایان مانده" else "غیرفعال"
 
         val s = seek
         if (s != null && !dragging) s.progress = r.vol
@@ -152,7 +154,7 @@ class ParentActivity : Activity() {
     private fun renderForm(editIndex: Int?) {
         connView = null; warnView = null; battWarnView = null
         volV = null; lockV = null; screenV = null; battV = null
-        schedView = null; logView = null; seek = null
+        schedView = null; logView = null; timerView = null; seek = null
 
         val list = prefs.children()
         val existing = editIndex?.let { if (it in list.indices) list[it] else null }
@@ -257,6 +259,14 @@ class ParentActivity : Activity() {
         val lv = uiText("—", 13f, color = Pal.MUTED)
         logView = lv
 
+        val timerMinEdit = uiInput("مثلاً ۶۰ (به دقیقه)")
+        timerMinEdit.inputType = InputType.TYPE_CLASS_NUMBER
+        val tv = uiText("—", 14f, color = Pal.MUTED)
+        timerView = tv
+
+        val emgEdit = uiInput("کد اضطراری (پیش‌فرض ۰۰۰۰۰۰)")
+        emgEdit.inputType = InputType.TYPE_CLASS_NUMBER
+
         setContentView(screen("کنترل گوشی فرزند", cur.name) {
             addView(chip)
             addView(warn)
@@ -334,6 +344,47 @@ class ParentActivity : Activity() {
                     }
                 })
                 addView(uiButton("غیرفعال کردن زمان‌بندی", ST_SOFT) { send("a=schedule&s=-1&e=-1") })
+            })
+
+            addView(uiCard {
+                addView(uiText("⏳ محدودیت زمانی استفاده (از الان)", 17f, true, top = 0))
+                addView(
+                    uiText(
+                        "یک مدت بده (مثلاً ۶۰ دقیقه)؛ بعد از تمام‌شدنش، گوشی خودکار قفل می‌شود و پیام «مدت مجاز استفاده به پایان رسیده» نشان داده می‌شود، تا خودت باز کنی یا کد اضطراری زده شود.",
+                        13f, color = Pal.MUTED
+                    )
+                )
+                addView(tv)
+                addView(timerMinEdit)
+                addView(uiButton("⏳ شروع محدودیت از همین لحظه") {
+                    val m = Util.fixDigits(timerMinEdit.text.toString()).trim().toIntOrNull()
+                    if (m == null || m <= 0) {
+                        Toast.makeText(this@ParentActivity, "یک عدد دقیقه معتبر وارد کن", Toast.LENGTH_SHORT).show()
+                    } else {
+                        send("a=timer&m=$m")
+                    }
+                })
+                addView(uiButton("لغو محدودیت زمانی", ST_SOFT) { send("a=timer&m=0") })
+            })
+
+            addView(uiCard {
+                addView(uiText("🆘 کد اضطراری گوشی فرزند", 17f, true, top = 0))
+                addView(
+                    uiText(
+                        "همین کد روی صفحهٔ قفل گوشی فرزند کار می‌کند و قفل را باز نگه می‌دارد؛ پیش‌فرض ۰۰۰۰۰۰ است. از اینجا می‌توانی عوضش کنی.",
+                        13f, color = Pal.MUTED
+                    )
+                )
+                addView(emgEdit)
+                addView(uiButton("ارسال کد اضطراری جدید به گوشی فرزند", ST_SOFT) {
+                    val v = Util.fixDigits(emgEdit.text.toString()).trim()
+                    if (v.length < 4) {
+                        Toast.makeText(this@ParentActivity, "کد باید حداقل ۴ رقم باشد", Toast.LENGTH_SHORT).show()
+                    } else {
+                        send("a=setemg&c=$v")
+                        Toast.makeText(this@ParentActivity, "کد اضطراری ارسال شد", Toast.LENGTH_SHORT).show()
+                    }
+                })
             })
 
             addView(uiCard {

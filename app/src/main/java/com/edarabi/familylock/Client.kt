@@ -1,5 +1,8 @@
 package com.edarabi.familylock
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -16,16 +19,33 @@ data class Status(
     val admin: Boolean = true,
     val schedStart: Int = -1,
     val schedEnd: Int = -1,
-    val log: List<String> = emptyList()
+    val log: List<String> = emptyList(),
+    val timerLeft: Int = -1
 )
 
 /** سمت گوشی پدر: ارسال فرمان امضاشده به گوشی فرزند */
 object Client {
-    fun call(ip: String, code: String, body: String): Status {
+    /** شبکهٔ وای‌فای را مستقیم پیدا کن تا حتی اگر وی‌پی‌ان فعال و پیش‌فرض باشد، ارتباط محلی قطع نشود */
+    private fun wifiNetwork(context: Context): android.net.Network? {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return null
+            cm.allNetworks.firstOrNull { n ->
+                val caps = cm.getNetworkCapabilities(n)
+                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun call(context: Context, ip: String, code: String, body: String): Status {
         try {
             val t = System.currentTimeMillis().toString()
             val sig = Util.hmac(code, "$t|$body")
-            val c = URL("http://$ip:$PORT/api").openConnection() as HttpURLConnection
+            val url = URL("http://$ip:$PORT/api")
+            val net = wifiNetwork(context)
+            val c = (if (net != null) net.openConnection(url) else url.openConnection()) as HttpURLConnection
             c.connectTimeout = 3000
             c.readTimeout = 4000
             c.requestMethod = "POST"
@@ -54,7 +74,8 @@ object Client {
                     admin = j.optBoolean("admin", true),
                     schedStart = j.optInt("schedStart", -1),
                     schedEnd = j.optInt("schedEnd", -1),
-                    log = logArr
+                    log = logArr,
+                    timerLeft = j.optInt("timerLeft", -1)
                 )
             }
             val msg = when (resp) {

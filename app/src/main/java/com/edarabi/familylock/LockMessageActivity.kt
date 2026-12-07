@@ -44,8 +44,9 @@ class LockMessageActivity : Activity() {
             intArrayOf(Color.parseColor("#1B1B2F"), Color.parseColor("#3B2A5E"))
         )
 
+        val msg = intent.getStringExtra("msg") ?: ChildService.MSG
         root.addView(uiText("🔒", 80f, center = true, color = Color.WHITE, top = 0))
-        root.addView(uiText(ChildService.MSG, 28f, true, center = true, color = Color.WHITE, top = 16))
+        root.addView(uiText(msg, 28f, true, center = true, color = Color.WHITE, top = 16))
         root.addView(
             uiText("وقتی پدر قفل را باز کند، دوباره می‌توانی از گوشی استفاده کنی", 14f, center = true,
                 color = Color.parseColor("#C7D2FE"), top = 20)
@@ -70,7 +71,7 @@ class LockMessageActivity : Activity() {
             )
         )
 
-        Handler(Looper.getMainLooper()).postDelayed({ finish() }, 8000)
+        Handler(Looper.getMainLooper()).postDelayed({ finish() }, 28_000)
     }
 
     private fun askEmergencyCode() {
