@@ -13,6 +13,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.BatteryManager
@@ -70,7 +72,25 @@ class ChildService : Service() {
         override fun run() {
             checkUsageTimer()
             evaluateSchedule()
+            preferWifiNetwork()
             handler.postDelayed(this, 20_000)
+        }
+    }
+
+    /**
+     * کل این برنامه (سرور محلی) را مجبور کن از وای‌فای استفاده کند، نه از تونل وی‌پی‌ان —
+     * تا وقتی وی‌پی‌ان روی گوشی فرزند روشن است هم، گوشی پدر بتواند وصل شود.
+     * (این کار فقط روی خودِ همین برنامه اثر دارد، نه روی بقیهٔ برنامه‌های گوشی.)
+     */
+    private fun preferWifiNetwork() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val wifi = cm.allNetworks.firstOrNull { n ->
+                val caps = cm.getNetworkCapabilities(n)
+                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }
+            if (wifi != null) cm.bindProcessToNetwork(wifi)
+        } catch (e: Exception) {
         }
     }
 
@@ -96,6 +116,13 @@ class ChildService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.getStringExtra("smsCmd")) {
+            "lock" -> {
+                prefs.lockMessage = MSG
+                prefs.addLog("قفل شد (پیامک پدر)")
+            }
+            "unlock" -> prefs.addLog("باز شد (پیامک پدر)")
+        }
         val n = builder(CH_FG)
             .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("قفل‌یار فعال است")
@@ -119,6 +146,21 @@ class ChildService : Service() {
             handler.post(scheduleTick)
         }
         ensureNsdRegistered()
+        preferWifiNetwork()
+        when (intent?.getStringExtra("smsCmd")) {
+            "lock" -> {
+                prefs.locked = true
+                lockNow()
+            }
+            "unlock" -> {
+                prefs.locked = false
+                handler.removeCallbacks(relock)
+                try {
+                    getSystemService(NotificationManager::class.java).cancel(2)
+                } catch (e: Exception) {
+                }
+            }
+        }
         return START_STICKY
     }
 

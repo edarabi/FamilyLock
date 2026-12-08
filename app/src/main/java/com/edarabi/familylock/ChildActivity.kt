@@ -54,6 +54,9 @@ class ChildActivity : Activity() {
         Build.VERSION.SDK_INT < 33 ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+    private fun smsOk(): Boolean =
+        checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+
     private fun mark(ok: Boolean) = if (ok) "✅ " else "⚠️ "
 
     private fun style(ok: Boolean) = if (ok) ST_OK else ST_WARN
@@ -108,7 +111,8 @@ class ChildActivity : Activity() {
         val o = overlayOk()
         val b = batteryOk()
         val n = notifOk()
-        val count = listOf(a, o, b, n).count { it }
+        val sms = smsOk()
+        val count = listOf(a, o, b, n, sms).count { it }
         val dis = disguiseOn()
 
         setContentView(screen("گوشی فرزند 🧒", "این گوشی از طرف گوشی پدر کنترل می‌شود") {
@@ -190,10 +194,10 @@ class ChildActivity : Activity() {
 
             addView(uiCard {
                 addView(uiText("مجوزهای لازم", 17f, true, top = 0))
-                if (count == 4) {
+                if (count == 5) {
                     addView(uiChip("✅ همه مجوزها فعال است", Pal.GREEN_SOFT, Pal.GREEN))
                 } else {
-                    addView(uiChip("⚠️ $count از ۴ مجوز فعال است", Pal.AMBER_SOFT, Pal.AMBER))
+                    addView(uiChip("⚠️ $count از ۵ مجوز فعال است", Pal.AMBER_SOFT, Pal.AMBER))
                 }
                 addView(uiButton(mark(a) + "مجوز قفل صفحه (مدیر دستگاه)", style(a)) {
                     if (adminOk()) {
@@ -226,6 +230,28 @@ class ChildActivity : Activity() {
                 addView(uiButton(mark(n) + "اجازه اعلان‌ها", style(n)) {
                     if (Build.VERSION.SDK_INT >= 33) {
                         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+                    }
+                })
+                addView(uiButton(mark(sms) + "اجازه دریافت پیامک کنترلی (برای وقتی پدر خانه نیست)", style(sms)) {
+                    requestPermissions(arrayOf(Manifest.permission.RECEIVE_SMS), 2)
+                })
+            })
+
+            addView(uiCard {
+                addView(uiText("📞 شمارهٔ گوشی پدر", 17f, true, top = 0))
+                addView(
+                    uiText(
+                        "فقط پیامک‌هایی که از همین شماره بیایند، قفل/باز را اجرا می‌کنند.",
+                        13f, color = Pal.MUTED
+                    )
+                )
+                val phoneEdit = uiInput("مثلاً 09121234567")
+                phoneEdit.setText(prefs.parentPhone)
+                addView(phoneEdit)
+                addView(uiButton("ذخیره شماره") {
+                    guarded {
+                        prefs.parentPhone = Util.fixDigits(phoneEdit.text.toString()).trim()
+                        render()
                     }
                 })
             })

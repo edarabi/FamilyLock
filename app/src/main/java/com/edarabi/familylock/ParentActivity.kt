@@ -1,12 +1,15 @@
 package com.edarabi.familylock
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.telephony.SmsManager
 import android.text.InputType
 import android.view.View
 import android.widget.SeekBar
@@ -120,6 +123,26 @@ class ParentActivity : Activity() {
         discoverNow(silent = true)
     }
 
+    private fun sendSms(c: ChildEntry, cmd: String) {
+        if (c.phone.isEmpty()) return
+        if (checkSelfPermission(Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.SEND_SMS), 3)
+            Toast.makeText(this, "مجوز پیامک را بده و دوباره بزن", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val body = "FL ${c.code} $cmd"
+            SmsManager.getDefault().sendTextMessage(c.phone, null, body, null, null)
+            Toast.makeText(this, "پیامک فرستاده شد", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, "ارسال پیامک ناموفق بود", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     private fun discoverNow(silent: Boolean) {
         val idx = prefs.selectedChild
         val list = prefs.children()
@@ -166,6 +189,8 @@ class ParentActivity : Activity() {
         val codeEdit = uiInput("کد جفت‌سازی ۸ رقمی")
         codeEdit.inputType = InputType.TYPE_CLASS_NUMBER
         codeEdit.setText(existing?.code ?: "")
+        val phoneEdit = uiInput("شمارهٔ این گوشی (برای قفل/باز با پیامک، اختیاری)")
+        phoneEdit.setText(existing?.phone ?: "")
 
         setContentView(
             screen(
@@ -181,18 +206,20 @@ class ParentActivity : Activity() {
                     addView(nameEdit)
                     addView(ipEdit)
                     addView(codeEdit)
+                    addView(phoneEdit)
                     addView(uiButton("ذخیره") {
                         val nm = nameEdit.text.toString().trim().ifEmpty { "فرزند ${list.size + 1}" }
                         val ip = Util.fixDigits(ipEdit.text.toString()).trim()
                         val code = Util.fixDigits(codeEdit.text.toString()).trim()
+                        val phone = Util.fixDigits(phoneEdit.text.toString()).trim()
                         if (!Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(ip) || code.length != 8) {
                             Toast.makeText(this@ParentActivity, "آدرس یا کد درست نیست", Toast.LENGTH_SHORT).show()
                         } else {
                             if (existing != null && editIndex != null) {
-                                prefs.updateChild(editIndex, nm, ip, code)
+                                prefs.updateChild(editIndex, nm, ip, code, phone)
                                 prefs.selectedChild = editIndex
                             } else {
-                                prefs.addChild(nm, ip, code)
+                                prefs.addChild(nm, ip, code, phone)
                             }
                             render()
                             send("a=status")
@@ -328,6 +355,20 @@ class ParentActivity : Activity() {
                     uiButton("🔒 قفل کن", ST_DANGER) { send("a=lock") },
                     uiButton("🔓 باز کن", ST_SUCCESS) { send("a=unlock") }
                 ))
+                if (cur.phone.isNotEmpty()) {
+                    addView(uiText("وقتی گوشی خودت روی وای‌فای خانه نیست، از این دو استفاده کن:", 13f, color = Pal.MUTED, top = 14))
+                    addView(uiRow(
+                        uiButton("📶 قفل با پیامک", ST_DANGER) { sendSms(cur, "LOCK") },
+                        uiButton("📶 باز کردن با پیامک", ST_SUCCESS) { sendSms(cur, "UNLOCK") }
+                    ))
+                } else {
+                    addView(
+                        uiText(
+                            "برای قفل/باز از راه دور (بدون وای‌فای)، شمارهٔ این گوشی را در «ویرایش» وارد کن.",
+                            12f, color = Pal.MUTED, top = 10
+                        )
+                    )
+                }
             })
 
             addView(uiCard {

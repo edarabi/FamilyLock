@@ -16,7 +16,7 @@ import javax.crypto.spec.SecretKeySpec
 
 const val PORT = 8765
 
-data class ChildEntry(val name: String, val ip: String, val code: String)
+data class ChildEntry(val name: String, val ip: String, val code: String, val phone: String = "")
 
 object Util {
     fun hmac(key: String, data: String): String {
@@ -139,22 +139,22 @@ class Prefs(ctx: Context) {
         val list = ArrayList<ChildEntry>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            list.add(ChildEntry(o.optString("name"), o.optString("ip"), o.optString("code")))
+            list.add(ChildEntry(o.optString("name"), o.optString("ip"), o.optString("code"), o.optString("phone")))
         }
         return list
     }
 
-    fun addChild(name: String, ip: String, code: String) {
+    fun addChild(name: String, ip: String, code: String, phone: String = "") {
         val arr = childrenArr()
-        arr.put(JSONObject().put("name", name).put("ip", ip).put("code", code))
+        arr.put(JSONObject().put("name", name).put("ip", ip).put("code", code).put("phone", phone))
         saveChildrenArr(arr)
         selectedChild = arr.length() - 1
     }
 
-    fun updateChild(i: Int, name: String, ip: String, code: String) {
+    fun updateChild(i: Int, name: String, ip: String, code: String, phone: String = "") {
         val arr = childrenArr()
         if (i < 0 || i >= arr.length()) return
-        arr.put(i, JSONObject().put("name", name).put("ip", ip).put("code", code))
+        arr.put(i, JSONObject().put("name", name).put("ip", ip).put("code", code).put("phone", phone))
         saveChildrenArr(arr)
     }
 
@@ -246,6 +246,14 @@ class Prefs(ctx: Context) {
         get() = sp.getInt("schedEnd", -1)
         set(v) {
             sp.edit().putInt("schedEnd", v).apply()
+        }
+
+    // ---------------- شمارهٔ گوشی پدر (برای فرمان‌های پیامکی، روی گوشی فرزند) ----------------
+
+    var parentPhone: String
+        get() = sp.getString("parentPhone", "") ?: ""
+        set(v) {
+            sp.edit().putString("parentPhone", v).apply()
         }
 
     // ---------------- فعالیت‌های اخیر ----------------
