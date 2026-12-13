@@ -100,6 +100,18 @@ class ChildService : Service() {
         }
     }
 
+    /** اگر فرزند قفل خودِ گوشی را رد کند (اثر انگشت/رمز)، پیام قفل دوباره نشان داده می‌شود و کمی بعد گوشی دوباره قفل می‌شود */
+    private val presentReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (effectiveLocked()) {
+                showLockMessage()
+                handler.removeCallbacks(relock)
+                handler.postDelayed(relock, 15_000)
+            }
+        }
+    }
+    private var presentOn = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -139,6 +151,13 @@ class ChildService : Service() {
             registerReceiver(screenReceiver, IntentFilter(Intent.ACTION_SCREEN_ON))
             receiverOn = true
             if (effectiveLocked()) lockNow()
+        }
+        if (!presentOn) {
+            try {
+                registerReceiver(presentReceiver, IntentFilter(Intent.ACTION_USER_PRESENT))
+                presentOn = true
+            } catch (e: Exception) {
+            }
         }
         if (!tickerStarted) {
             tickerStarted = true
@@ -209,6 +228,13 @@ class ChildService : Service() {
             } catch (e: Exception) {
             }
             receiverOn = false
+        }
+        if (presentOn) {
+            try {
+                unregisterReceiver(presentReceiver)
+            } catch (e: Exception) {
+            }
+            presentOn = false
         }
         handler.removeCallbacks(relock)
         handler.removeCallbacks(scheduleTick)
@@ -373,19 +399,26 @@ class ChildService : Service() {
                 }
             }
             "setemg" -> {
-                val v = Util.fixDigits(params["c"] ?: "").trim()
-                if (v.isNotEmpty()) {
-                    prefs.emergencyCode = v
-                    prefs.addLog("کد اضطراری توسط پدر تغییر کرد")
-                }
+                // کد اضطراری رمز‌شده می‌رسد (با کد جفت‌سازی و زمان همین درخواست)
+                val v = Util.maskDigits(params["c"] ?: "", prefs.code, time, false)
+                if (v.length < 4) return Pair(400, err("bad code"))
+                prefs.emergencyCode = v
+                prefs.addLog("کد اضطراری توسط پدر تغییر کرد")
             }
             "schedule" -> {
                 val s = params["s"]?.toIntOrNull() ?: -1
                 val e = params["e"]?.toIntOrNull() ?: -1
-                prefs.schedStart = if (s in 0..23) s else -1
-                prefs.schedEnd = if (e in 0..23) e else -1
+                val d = params["d"]?.toIntOrNull() ?: 127
+                if (s in 0..1439 && e in 0..1439) {
+                    prefs.schedStart = s
+                    prefs.schedEnd = e
+                    prefs.schedDays = if (d in 1..127) d else 127
+                } else {
+                    prefs.schedStart = -1
+                    prefs.schedEnd = -1
+                }
                 prefs.addLog(
-                    if (prefs.schedStart >= 0) "زمان‌بندی تنظیم شد (${prefs.schedStart} تا ${prefs.schedEnd})"
+                    if (prefs.schedStart >= 0) "زمان‌بندی تنظیم شد (${Util.hhmm(prefs.schedStart)} تا ${Util.hhmm(prefs.schedEnd)})"
                     else "زمان‌بندی غیرفعال شد"
                 )
                 evaluateSchedule()
@@ -504,9 +537,19 @@ class ChildService : Service() {
     private fun inSchedule(): Boolean {
         val s = prefs.schedStart
         val e = prefs.schedEnd
-        if (s < 0 || e < 0) return false
-        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return if (s <= e) h in s until e else (h >= s || h < e)
+        if (s < 0 || e < 0 || s == e) return false
+        val cal = Calendar.getInstance()
+        val now = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val today = cal.get(Calendar.DAY_OF_WEEK) - 1 // یکشنبه = ۰ ... شنبه = ۶
+        val yesterday = (today + 6) % 7
+        val mask = prefs.schedDays
+        fun on(d: Int) = ((mask shr d) and 1) == 1
+        return if (s < e) {
+            on(today) && now in s until e
+        } else {
+            // بازه‌ی شبانه: بخش شب به روز شروع و بخش صبح به روز قبل تعلق دارد
+            (now >= s && on(today)) || (now < e && on(yesterday))
+        }
     }
 
     private fun effectiveLocked(): Boolean = prefs.locked || inSchedule()
@@ -545,6 +588,7 @@ class ChildService : Service() {
             .put("admin", dpm.isAdminActive(admin))
             .put("schedStart", prefs.schedStart)
             .put("schedEnd", prefs.schedEnd)
+            .put("schedDays", prefs.schedDays)
             .put("log", JSONArray(prefs.logList()))
             .put(
                 "timerLeft",

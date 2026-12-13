@@ -71,14 +71,22 @@ class AppLockActivity : Activity() {
             return
         }
         val recoveryIsChild = prefs.role == "child"
-        val expected = if (recoveryIsChild) prefs.code else prefs.childCode
+        // گوشی پدر: کد ۸ رقمی هر یک از گوشی‌های فرزند ثبت‌شده کافی است (نه فقط فیلد قدیمی)
+        val expectedCodes: List<String> =
+            if (recoveryIsChild) listOf(prefs.code)
+            else prefs.children().map { it.code } + listOf(prefs.childCode)
         val et = EditText(this)
         et.inputType = InputType.TYPE_CLASS_NUMBER
         AlertDialog.Builder(this)
-            .setTitle(if (recoveryIsChild) "کد جفت‌سازی همین گوشی را وارد کن" else "کد گوشی فرزند را وارد کن")
+            .setTitle(if (recoveryIsChild) "کد جفت‌سازی همین گوشی را وارد کن" else "کد ۸ رقمی یکی از گوشی‌های فرزند را وارد کن")
+            .setMessage(
+                if (recoveryIsChild) "این کد روی گوشی فرزند پنهان است؛ از گوشی پدر، بخش «ویرایش» همین گوشی فرزند، می‌توانی آن را ببینی."
+                else "همان کدی که هنگام افزودن گوشی فرزند وارد کردی."
+            )
             .setView(et)
             .setPositiveButton("تأیید") { _, _ ->
-                if (expected.isNotEmpty() && Util.fixDigits(et.text.toString()).trim() == expected) {
+                val typed = Util.fixDigits(et.text.toString()).trim()
+                if (typed.isNotEmpty() && expectedCodes.any { it.isNotEmpty() && Util.same(it, typed) }) {
                     prefs.pinHash = ""
                     renderSetup()
                 } else {

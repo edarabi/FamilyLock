@@ -12,6 +12,7 @@ import android.os.Looper
 import android.telephony.SmsManager
 import android.text.InputType
 import android.view.View
+import android.widget.CheckBox
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -32,6 +33,8 @@ class ParentActivity : Activity() {
     private var timerView: TextView? = null
     private var seek: SeekBar? = null
     private var dragging = false
+    private var dayBoxes: List<Pair<Int, CheckBox>> = emptyList()
+    private var daysInit = false
     private var polling = false
     private var discovering = false
     private var lastAutoDiscovery = 0L
@@ -101,13 +104,28 @@ class ParentActivity : Activity() {
         battWarnView?.visibility = if (r.battery in 0..14 && !r.charging) View.VISIBLE else View.GONE
 
         schedView?.text = if (r.schedStart >= 0 && r.schedEnd >= 0)
-            "فعال: هر شب ساعت ${r.schedStart} تا ${r.schedEnd} قفل می‌شود"
+            "فعال: ${daysText(r.schedDays)} از ساعت ${Util.hhmm(r.schedStart)} تا ${Util.hhmm(r.schedEnd)} قفل می‌شود"
         else "غیرفعال"
+        if (!daysInit && dayBoxes.isNotEmpty()) {
+            daysInit = true
+            for ((bit, cb) in dayBoxes) cb.isChecked = ((r.schedDays shr bit) and 1) == 1
+        }
         logView?.text = if (r.log.isEmpty()) "فعالیتی ثبت نشده" else r.log.joinToString("\n")
         timerView?.text = if (r.timerLeft >= 0) "فعال: ${r.timerLeft} دقیقه تا پایان مانده" else "غیرفعال"
 
         val s = seek
         if (s != null && !dragging) s.progress = r.vol
+    }
+
+    /** روزهای هفته به ترتیب نمایش (شنبه اول)؛ عدد = شمارهٔ بیت در ماسک (یکشنبه = ۰) */
+    private val dayNames = listOf(
+        6 to "شنبه", 0 to "یکشنبه", 1 to "دوشنبه", 2 to "سه‌شنبه",
+        3 to "چهارشنبه", 4 to "پنجشنبه", 5 to "جمعه"
+    )
+
+    private fun daysText(mask: Int): String {
+        if ((mask and 127) == 127) return "هر روز"
+        return dayNames.filter { ((mask shr it.first) and 1) == 1 }.joinToString("، ") { it.second }
     }
 
     private fun render() {
@@ -131,7 +149,8 @@ class ParentActivity : Activity() {
             return
         }
         try {
-            val body = "FL ${c.code} $cmd"
+            val tSec = (System.currentTimeMillis() / 1000).toString()
+            val body = "FL $cmd $tSec ${Util.smsSig(c.code, cmd, tSec)}"
             SmsManager.getDefault().sendTextMessage(c.phone, null, body, null, null)
             Toast.makeText(this, "پیامک فرستاده شد", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
@@ -154,7 +173,7 @@ class ParentActivity : Activity() {
         Discovery.find(this, c.code, 5000, onFound = { ip ->
             found = true
             if (ip != c.ip) {
-                prefs.updateChild(idx, c.name, ip, c.code)
+                prefs.updateChild(idx, c.name, ip, c.code, c.phone)
                 Toast.makeText(this, "آدرس «${c.name}» خودکار پیدا و ذخیره شد", Toast.LENGTH_SHORT).show()
                 send("a=status")
             }
@@ -178,6 +197,7 @@ class ParentActivity : Activity() {
         connView = null; warnView = null; battWarnView = null
         volV = null; lockV = null; screenV = null; battV = null
         schedView = null; logView = null; timerView = null; seek = null
+        dayBoxes = emptyList(); daysInit = false
 
         val list = prefs.children()
         val existing = editIndex?.let { if (it in list.indices) list[it] else null }
@@ -277,10 +297,19 @@ class ParentActivity : Activity() {
         })
         seek = sb
 
-        val schedStartEdit = uiInput("ساعت شروع (۰-۲۳)")
-        schedStartEdit.inputType = InputType.TYPE_CLASS_NUMBER
-        val schedEndEdit = uiInput("ساعت پایان (۰-۲۳)")
-        schedEndEdit.inputType = InputType.TYPE_CLASS_NUMBER
+        val schedStartEdit = uiInput("شروع، مثل 22 یا 22:30")
+        schedStartEdit.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME
+        val schedEndEdit = uiInput("پایان، مثل 7 یا 07:15")
+        schedEndEdit.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME
+        daysInit = false
+        val boxes = dayNames.map { (bit, name) ->
+            val cb = CheckBox(this)
+            cb.text = name
+            cb.textSize = 13f
+            cb.isChecked = true
+            bit to cb
+        }
+        dayBoxes = boxes
         val sv = uiText("—", 14f, color = Pal.MUTED)
         schedView = sv
         val lv = uiText("—", 13f, color = Pal.MUTED)
@@ -373,15 +402,25 @@ class ParentActivity : Activity() {
 
             addView(uiCard {
                 addView(uiText("⏰ قفل خودکار زمان‌بندی‌شده", 17f, true, top = 0))
+                addView(uiText("ساعت و دقیقه و روزهای هفته قابل تنظیم است؛ مثلاً شب ۲۲:۳۰ تا صبح ۷", 13f, color = Pal.MUTED))
                 addView(sv)
                 addView(uiRow(schedStartEdit, schedEndEdit))
+                addView(uiText("روزهایی که قفل خودکار اجرا شود:", 13f, color = Pal.MUTED, top = 10))
+                addView(uiRow(boxes[0].second, boxes[1].second, boxes[2].second, boxes[3].second))
+                addView(uiRow(boxes[4].second, boxes[5].second, boxes[6].second))
                 addView(uiButton("ذخیره زمان‌بندی", ST_SOFT) {
-                    val s = Util.fixDigits(schedStartEdit.text.toString()).trim().toIntOrNull()
-                    val e = Util.fixDigits(schedEndEdit.text.toString()).trim().toIntOrNull()
-                    if (s == null || e == null || s !in 0..23 || e !in 0..23) {
-                        Toast.makeText(this@ParentActivity, "ساعت باید بین ۰ تا ۲۳ باشد", Toast.LENGTH_SHORT).show()
+                    val s = Util.parseTime(schedStartEdit.text.toString())
+                    val e = Util.parseTime(schedEndEdit.text.toString())
+                    var mask = 0
+                    for ((bit, cb) in boxes) if (cb.isChecked) mask = mask or (1 shl bit)
+                    if (s == null || e == null) {
+                        Toast.makeText(this@ParentActivity, "ساعت را مثل 22 یا 22:30 وارد کن (۰ تا ۲۳)", Toast.LENGTH_SHORT).show()
+                    } else if (s == e) {
+                        Toast.makeText(this@ParentActivity, "شروع و پایان نباید یکی باشند", Toast.LENGTH_SHORT).show()
+                    } else if (mask == 0) {
+                        Toast.makeText(this@ParentActivity, "حداقل یک روز را انتخاب کن", Toast.LENGTH_SHORT).show()
                     } else {
-                        send("a=schedule&s=$s&e=$e")
+                        send("a=schedule&s=$s&e=$e&d=$mask")
                     }
                 })
                 addView(uiButton("غیرفعال کردن زمان‌بندی", ST_SOFT) { send("a=schedule&s=-1&e=-1") })
@@ -419,8 +458,8 @@ class ParentActivity : Activity() {
                 addView(emgEdit)
                 addView(uiButton("ارسال کد اضطراری جدید به گوشی فرزند", ST_SOFT) {
                     val v = Util.fixDigits(emgEdit.text.toString()).trim()
-                    if (v.length < 4) {
-                        Toast.makeText(this@ParentActivity, "کد باید حداقل ۴ رقم باشد", Toast.LENGTH_SHORT).show()
+                    if (v.length < 4 || v.length > 32 || !v.all { it in '0'..'9' }) {
+                        Toast.makeText(this@ParentActivity, "کد باید فقط رقم باشد (۴ تا ۳۲ رقم)", Toast.LENGTH_SHORT).show()
                     } else {
                         send("a=setemg&c=$v")
                         Toast.makeText(this@ParentActivity, "کد اضطراری ارسال شد", Toast.LENGTH_SHORT).show()

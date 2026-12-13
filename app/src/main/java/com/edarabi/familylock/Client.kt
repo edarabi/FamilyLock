@@ -19,6 +19,7 @@ data class Status(
     val admin: Boolean = true,
     val schedStart: Int = -1,
     val schedEnd: Int = -1,
+    val schedDays: Int = 127,
     val log: List<String> = emptyList(),
     val timerLeft: Int = -1
 )
@@ -39,9 +40,18 @@ object Client {
         }
     }
 
-    fun call(context: Context, ip: String, code: String, body: String): Status {
+    /** پیشوند فرمان تغییر کد اضطراری؛ مقدار کد قبل از ارسال رمز می‌شود */
+    const val EMG_PREFIX = "a=setemg&c="
+
+    fun call(context: Context, ip: String, code: String, rawBody: String): Status {
         try {
             val t = System.currentTimeMillis().toString()
+            var body = rawBody
+            if (body.startsWith(EMG_PREFIX)) {
+                val enc = Util.maskDigits(body.removePrefix(EMG_PREFIX), code, t, true)
+                if (enc.isEmpty()) return Status(false, "کد اضطراری باید فقط رقم باشد")
+                body = EMG_PREFIX + enc
+            }
             val sig = Util.hmac(code, "$t|$body")
             val url = URL("http://$ip:$PORT/api")
             val net = wifiNetwork(context)
@@ -74,6 +84,7 @@ object Client {
                     admin = j.optBoolean("admin", true),
                     schedStart = j.optInt("schedStart", -1),
                     schedEnd = j.optInt("schedEnd", -1),
+                    schedDays = j.optInt("schedDays", 127),
                     log = logArr,
                     timerLeft = j.optInt("timerLeft", -1)
                 )

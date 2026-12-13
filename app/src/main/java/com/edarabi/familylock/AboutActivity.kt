@@ -16,7 +16,7 @@ class AboutActivity : Activity() {
                         14f, color = Pal.MUTED, top = 8
                     )
                 )
-                addView(uiText("نسخه ۱.۰ — ۲۰۲۶", 13f, color = Pal.MUTED, top = 12))
+                addView(uiText("نسخه ۱.۱ — ۲۰۲۶", 13f, color = Pal.MUTED, top = 12))
             })
         })
     }

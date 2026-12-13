@@ -8,7 +8,9 @@ import android.provider.Telephony
 
 /**
  * روی گوشی فرزند: پیامک‌های رسیده را می‌بیند و فقط اگر از شمارهٔ ثبت‌شدهٔ گوشی پدر
- * باشد و فرمتش درست باشد («FL <کد> LOCK» یا «FL <کد> UNLOCK»)، گوشی را قفل/باز می‌کند.
+ * باشد و فرمتش درست باشد («FL LOCK <زمان> <امضا>» یا «FL UNLOCK <زمان> <امضا>»)، گوشی را قفل/باز می‌کند.
+ * کد جفت‌سازی داخل پیامک نیست؛ فقط یک امضای کوتاه HMAC با زمان دارد.
+ * پیامک قدیمی‌تر از ۳۰ دقیقه یا تکراری (زمانی که قبلاً دیده شده) نادیده گرفته می‌شود.
  */
 class SmsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -29,14 +31,20 @@ class SmsReceiver : BroadcastReceiver() {
 
         val body = msgs.joinToString("") { it.messageBody ?: "" }.trim()
         val parts = body.split(Regex("\\s+"))
-        if (parts.size < 3) return
+        if (parts.size != 4) return
         if (!parts[0].equals("FL", ignoreCase = true)) return
-        if (parts[1] != prefs.code) return
-        val cmd = when (parts[2].uppercase()) {
+        val word = parts[1].uppercase()
+        val cmd = when (word) {
             "LOCK" -> "lock"
             "UNLOCK" -> "unlock"
             else -> return
         }
+        val tSec = parts[2].toLongOrNull() ?: return
+        val nowSec = System.currentTimeMillis() / 1000
+        if (Math.abs(nowSec - tSec) > 30 * 60) return
+        if (tSec <= prefs.lastSmsT) return
+        if (!Util.same(Util.smsSig(prefs.code, word, parts[2]), parts[3].lowercase())) return
+        prefs.lastSmsT = tSec
 
         val svc = Intent(context, ChildService::class.java).putExtra("smsCmd", cmd)
         try {

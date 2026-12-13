@@ -11,16 +11,16 @@ android {
         applicationId = "com.edarabi.familylock"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     signingConfigs {
         create("release") {
             storeFile = file("release.jks")
-            storePassword = "familylock123"
+            storePassword = System.getenv("FL_STORE_PASSWORD") ?: "familylock123"
             keyAlias = "familylock"
-            keyPassword = "familylock123"
+            keyPassword = System.getenv("FL_KEY_PASSWORD") ?: "familylock123"
         }
     }
 

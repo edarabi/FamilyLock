@@ -49,6 +49,43 @@ object Util {
         return sb.toString()
     }
 
+    /**
+     * رمزنگاری ساده‌ی کد اضطراری هنگام ارسال روی وای‌فای (تا به صورت متن ساده در شبکه دیده نشود).
+     * هر رقم با یک رقم مشتق‌شده از HMAC(کد جفت‌سازی، زمان درخواست) جمع/کم می‌شود.
+     * خروجی خالی یعنی ورودی معتبر نبود (فقط رقم، حداکثر ۶۴ رقم).
+     */
+    fun maskDigits(digits: String, pairCode: String, time: String, encode: Boolean): String {
+        val mask = hmac(pairCode, "emg|$time")
+        if (digits.isEmpty() || digits.length > mask.length) return ""
+        val sb = StringBuilder()
+        for ((i, c) in digits.withIndex()) {
+            if (c !in '0'..'9') return ""
+            val m = Character.digit(mask[i], 16) % 10
+            val d = c - '0'
+            val v = if (encode) (d + m) % 10 else (d - m + 10) % 10
+            sb.append('0' + v)
+        }
+        return sb.toString()
+    }
+
+    /** امضای کوتاه پیامک کنترلی: HMAC(کد جفت‌سازی، "SMS|فرمان|زمان") و ۱۶ نویسه اول */
+    fun smsSig(pairCode: String, cmd: String, tSec: String): String =
+        hmac(pairCode, "SMS|$cmd|$tSec").take(16)
+
+    /** «۲۲» یا «۲۲:۳۰» یا «22.30» را به دقیقه از نیمه‌شب تبدیل می‌کند؛ نامعتبر = null */
+    fun parseTime(raw: String): Int? {
+        val t = fixDigits(raw).trim().replace('.', ':')
+        if (t.isEmpty()) return null
+        val parts = t.split(":")
+        if (parts.size > 2) return null
+        val h = parts[0].trim().toIntOrNull() ?: return null
+        val m = if (parts.size == 2) (parts[1].trim().toIntOrNull() ?: return null) else 0
+        if (h !in 0..23 || m !in 0..59) return null
+        return h * 60 + m
+    }
+
+    fun hhmm(minutes: Int): String = "%02d:%02d".format(minutes / 60, minutes % 60)
+
     /** آدرس IPv4 این گوشی در شبکه محلی (وای‌فای یا هات‌اسپات) */
     fun localIp(): String {
         var fallback = ""
@@ -236,16 +273,31 @@ class Prefs(ctx: Context) {
 
     // ---------------- زمان‌بندی قفل خودکار (روی گوشی فرزند) ----------------
 
+    /** شروع و پایان قفل زمان‌بندی‌شده، به دقیقه از نیمه‌شب (۰ تا ۱۴۳۹)؛ -۱ = غیرفعال */
     var schedStart: Int
-        get() = sp.getInt("schedStart", -1)
+        get() = sp.getInt("schedStartM", -1)
         set(v) {
-            sp.edit().putInt("schedStart", v).apply()
+            sp.edit().putInt("schedStartM", v).apply()
         }
 
     var schedEnd: Int
-        get() = sp.getInt("schedEnd", -1)
+        get() = sp.getInt("schedEndM", -1)
         set(v) {
-            sp.edit().putInt("schedEnd", v).apply()
+            sp.edit().putInt("schedEndM", v).apply()
+        }
+
+    /** روزهای فعال زمان‌بندی؛ بیت ۰ = یکشنبه ... بیت ۶ = شنبه (مثل Calendar.DAY_OF_WEEK - 1). ۱۲۷ = هر روز */
+    var schedDays: Int
+        get() = sp.getInt("schedDays", 127)
+        set(v) {
+            sp.edit().putInt("schedDays", v and 127).apply()
+        }
+
+    /** آخرین زمان (ثانیه) پیامک کنترلی پذیرفته‌شده؛ برای جلوگیری از اجرای دوباره‌ی همان پیامک */
+    var lastSmsT: Long
+        get() = sp.getLong("lastSmsT", 0L)
+        set(v) {
+            sp.edit().putLong("lastSmsT", v).apply()
         }
 
     // ---------------- شمارهٔ گوشی پدر (برای فرمان‌های پیامکی، روی گوشی فرزند) ----------------
