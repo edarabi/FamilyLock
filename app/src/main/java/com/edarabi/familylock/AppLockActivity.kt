@@ -64,7 +64,40 @@ class AppLockActivity : Activity() {
         })
     }
 
+    /** گوشی پدر: بازیابی رمز با کد ملی ثبت‌شده (۵ تلاش اشتباه = ۱۵ دقیقه قفل) */
+    private fun forgotNid() {
+        val left = prefs.nidLockLeftMs()
+        if (left > 0) {
+            Toast.makeText(this, "تلاش اشتباه زیاد بود؛ ${left / 60_000 + 1} دقیقه دیگر دوباره امتحان کن", Toast.LENGTH_LONG).show()
+            return
+        }
+        val et = EditText(this)
+        et.inputType = InputType.TYPE_CLASS_NUMBER
+        AlertDialog.Builder(this)
+            .setTitle("کد ملی را وارد کن")
+            .setMessage("همان کد ملی‌ای که هنگام نصب در این گوشی ثبت کردی.")
+            .setView(et)
+            .setPositiveButton("تأیید") { _, _ ->
+                if (prefs.nidLockLeftMs() > 0) {
+                    Toast.makeText(this, "فعلاً قفل است؛ بعداً امتحان کن", Toast.LENGTH_SHORT).show()
+                } else if (prefs.checkNid(Util.fixDigits(et.text.toString()).trim())) {
+                    prefs.nidOk()
+                    prefs.pinHash = ""
+                    renderSetup()
+                } else {
+                    prefs.nidFail()
+                    Toast.makeText(this, "کد ملی اشتباه است", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
+    }
+
     private fun forgot() {
+        if (prefs.nidSet && prefs.role != "child") {
+            forgotNid()
+            return
+        }
         if (prefs.role.isEmpty()) {
             prefs.pinHash = ""
             renderSetup()
@@ -78,9 +111,9 @@ class AppLockActivity : Activity() {
         val et = EditText(this)
         et.inputType = InputType.TYPE_CLASS_NUMBER
         AlertDialog.Builder(this)
-            .setTitle(if (recoveryIsChild) "کد جفت‌سازی همین گوشی را وارد کن" else "کد ۸ رقمی یکی از گوشی‌های فرزند را وارد کن")
+            .setTitle(if (recoveryIsChild) "کد بازیابی را وارد کن" else "کد ۸ رقمی یکی از گوشی‌های فرزند را وارد کن")
             .setMessage(
-                if (recoveryIsChild) "این کد روی گوشی فرزند پنهان است؛ از گوشی پدر، بخش «ویرایش» همین گوشی فرزند، می‌توانی آن را ببینی."
+                if (recoveryIsChild) "کد را از گوشی پدر بگیر: «گوشی‌های فرزند» ← «🔑 کد بازیابی رمز این گوشی»."
                 else "همان کدی که هنگام افزودن گوشی فرزند وارد کردی."
             )
             .setView(et)

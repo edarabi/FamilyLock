@@ -84,6 +84,18 @@ object Util {
         return h * 60 + m
     }
 
+    /** اعتبارسنجی کد ملی ایران (۱۰ رقم + رقم کنترلی) */
+    fun validNationalId(raw: String): Boolean {
+        val s = fixDigits(raw).trim()
+        if (s.length != 10 || !s.all { it in '0'..'9' }) return false
+        if (s.all { it == s[0] }) return false
+        var sum = 0
+        for (i in 0 until 9) sum += (s[i] - '0') * (10 - i)
+        val r = sum % 11
+        val c = s[9] - '0'
+        return if (r < 2) c == r else c == 11 - r
+    }
+
     fun hhmm(minutes: Int): String = "%02d:%02d".format(minutes / 60, minutes % 60)
 
     /** آدرس IPv4 این گوشی در شبکه محلی (وای‌فای یا هات‌اسپات) */
@@ -299,6 +311,56 @@ class Prefs(ctx: Context) {
         set(v) {
             sp.edit().putLong("lastSmsT", v).apply()
         }
+
+    // ---------------- متن‌های سفارشی صفحهٔ قفل (روی گوشی فرزند؛ خالی = متن پیش‌فرض) ----------------
+
+    var msgManual: String
+        get() = sp.getString("msgManual", "") ?: ""
+        set(v) {
+            sp.edit().putString("msgManual", v).apply()
+        }
+
+    var msgTimer: String
+        get() = sp.getString("msgTimer", "") ?: ""
+        set(v) {
+            sp.edit().putString("msgTimer", v).apply()
+        }
+
+    var msgSched: String
+        get() = sp.getString("msgSched", "") ?: ""
+        set(v) {
+            sp.edit().putString("msgSched", v).apply()
+        }
+
+    // ---------------- کد ملی برای بازیابی رمز (فقط روی گوشی پدر؛ فقط هش با salt تصادفی ذخیره می‌شود) ----------------
+
+    val nidSet: Boolean get() = (sp.getString("nidHash", "") ?: "").isNotEmpty()
+
+    fun setNid(raw: String) {
+        val salt = Util.newCode() + Util.newCode()
+        sp.edit().putString("nidSalt", salt).putString("nidHash", Util.hmac(salt, raw))
+            .putInt("nidFails", 0).putLong("nidLockUntil", 0L).apply()
+    }
+
+    fun checkNid(raw: String): Boolean {
+        val h = sp.getString("nidHash", "") ?: ""
+        val salt = sp.getString("nidSalt", "") ?: ""
+        return h.isNotEmpty() && Util.same(h, Util.hmac(salt, raw))
+    }
+
+    /** چند میلی‌ثانیه تا پایان قفل تلاش اشتباه باقی مانده (۰ = قفل نیست) */
+    fun nidLockLeftMs(): Long = (sp.getLong("nidLockUntil", 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    /** بعد از ۵ تلاش اشتباه، ۱۵ دقیقه قفل می‌شود */
+    fun nidFail() {
+        val n = sp.getInt("nidFails", 0) + 1
+        if (n >= 5) sp.edit().putInt("nidFails", 0).putLong("nidLockUntil", System.currentTimeMillis() + 15 * 60_000L).apply()
+        else sp.edit().putInt("nidFails", n).apply()
+    }
+
+    fun nidOk() {
+        sp.edit().putInt("nidFails", 0).putLong("nidLockUntil", 0L).apply()
+    }
 
     // ---------------- شمارهٔ گوشی پدر (برای فرمان‌های پیامکی، روی گوشی فرزند) ----------------
 

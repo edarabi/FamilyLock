@@ -276,3 +276,32 @@ fun Context.screen(title: String, subtitle: String = "", content: LinearLayout.(
     (this as? Activity)?.window?.statusBarColor = Pal.PRIMARY
     return sv
 }
+
+/** کاشی منوی صفحه اصلی: آیکون بزرگ + عنوان؛ با لمس صفحهٔ خودش باز می‌شود */
+fun Context.uiMenuTile(emoji: String, title: String, onClick: () -> Unit): LinearLayout {
+    val t = LinearLayout(this)
+    t.orientation = LinearLayout.VERTICAL
+    t.gravity = Gravity.CENTER
+    t.background = uiBg(Color.WHITE, 18)
+    t.elevation = dp(2).toFloat()
+    t.setPadding(dp(8), dp(18), dp(8), dp(18))
+
+    val e = TextView(this)
+    e.text = emoji
+    e.textSize = 30f
+    e.gravity = Gravity.CENTER
+
+    val l = TextView(this)
+    l.text = title
+    l.textSize = 14f
+    l.setTypeface(l.typeface, Typeface.BOLD)
+    l.setTextColor(Pal.TEXT)
+    l.gravity = Gravity.CENTER
+    l.setPadding(0, dp(6), 0, 0)
+
+    t.addView(e)
+    t.addView(l)
+    t.isClickable = true
+    t.setOnClickListener { onClick() }
+    return t
+}

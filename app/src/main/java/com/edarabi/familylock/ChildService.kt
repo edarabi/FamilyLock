@@ -130,7 +130,7 @@ class ChildService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.getStringExtra("smsCmd")) {
             "lock" -> {
-                prefs.lockMessage = MSG
+                prefs.lockMessage = textManual()
                 prefs.addLog("قفل شد (پیامک پدر)")
             }
             "unlock" -> prefs.addLog("باز شد (پیامک پدر)")
@@ -405,6 +405,20 @@ class ChildService : Service() {
                 prefs.emergencyCode = v
                 prefs.addLog("کد اضطراری توسط پدر تغییر کرد")
             }
+            "setmsg" -> {
+                val text = try {
+                    java.net.URLDecoder.decode(params["t"] ?: "", "UTF-8").trim().take(60)
+                } catch (e: Exception) {
+                    return Pair(400, err("bad text"))
+                }
+                when (params["k"]) {
+                    "manual" -> prefs.msgManual = text
+                    "timer" -> prefs.msgTimer = text
+                    "sched" -> prefs.msgSched = text
+                    else -> return Pair(400, err("bad kind"))
+                }
+                prefs.addLog("متن صفحهٔ قفل توسط پدر تغییر کرد")
+            }
             "schedule" -> {
                 val s = params["s"]?.toIntOrNull() ?: -1
                 val e = params["e"]?.toIntOrNull() ?: -1
@@ -468,8 +482,12 @@ class ChildService : Service() {
         }
     }
 
+    private fun textManual() = prefs.msgManual.ifEmpty { MSG }
+    private fun textTimer() = prefs.msgTimer.ifEmpty { MSG_TIMER }
+    private fun textSched() = prefs.msgSched.ifEmpty { MSG_SCHEDULE }
+
     private fun doLock() {
-        prefs.lockMessage = MSG
+        prefs.lockMessage = textManual()
         prefs.locked = true
         prefs.addLog("قفل شد (دستور پدر)")
         lockNow()
@@ -478,7 +496,7 @@ class ChildService : Service() {
     private fun checkUsageTimer() {
         if (prefs.timerActive && System.currentTimeMillis() >= prefs.timerEndAt) {
             prefs.timerActive = false
-            prefs.lockMessage = MSG_TIMER
+            prefs.lockMessage = textTimer()
             prefs.locked = true
             prefs.addLog("قفل خودکار (پایان زمان مجاز استفاده)")
             lockNow()
@@ -558,7 +576,7 @@ class ChildService : Service() {
         val eff = effectiveLocked()
         if (eff && !lastEffectiveLocked) {
             if (!prefs.locked) {
-                prefs.lockMessage = MSG_SCHEDULE
+                prefs.lockMessage = textSched()
                 prefs.addLog("قفل خودکار (زمان‌بندی)")
             }
             lockNow()
@@ -589,6 +607,9 @@ class ChildService : Service() {
             .put("schedStart", prefs.schedStart)
             .put("schedEnd", prefs.schedEnd)
             .put("schedDays", prefs.schedDays)
+            .put("msgManual", prefs.msgManual)
+            .put("msgTimer", prefs.msgTimer)
+            .put("msgSched", prefs.msgSched)
             .put("log", JSONArray(prefs.logList()))
             .put(
                 "timerLeft",

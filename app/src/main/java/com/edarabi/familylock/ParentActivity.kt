@@ -6,21 +6,34 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.telephony.SmsManager
+import android.text.InputFilter
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.net.URLEncoder
 
 class ParentActivity : Activity() {
 
     private lateinit var prefs: Prefs
     private val h = Handler(Looper.getMainLooper())
+
+    /** صفحه‌ی فعلی پنل: home, volume, schedule, timer, emergency, message, log, phones */
+    private var page = "home"
+    private var inForm = false
+
     private var connView: TextView? = null
     private var warnView: TextView? = null
     private var battWarnView: TextView? = null
@@ -32,9 +45,13 @@ class ParentActivity : Activity() {
     private var logView: TextView? = null
     private var timerView: TextView? = null
     private var seek: SeekBar? = null
-    private var dragging = false
+    private var msgManualEdit: EditText? = null
+    private var msgTimerEdit: EditText? = null
+    private var msgSchedEdit: EditText? = null
     private var dayBoxes: List<Pair<Int, CheckBox>> = emptyList()
     private var daysInit = false
+    private var msgInit = false
+    private var dragging = false
     private var polling = false
     private var discovering = false
     private var lastAutoDiscovery = 0L
@@ -51,7 +68,7 @@ class ParentActivity : Activity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
         prefs.migrateLegacyChild()
-        render()
+        if (!prefs.nidSet) renderNid() else render()
     }
 
     override fun onResume() {
@@ -65,6 +82,19 @@ class ParentActivity : Activity() {
         super.onPause()
         polling = false
         h.removeCallbacks(poll)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!prefs.nidSet) {
+            super.onBackPressed()
+        } else if (inForm && prefs.children().isNotEmpty()) {
+            render()
+        } else if (!inForm && page != "home" && prefs.children().isNotEmpty()) {
+            go("home")
+        } else {
+            super.onBackPressed()
+        }
     }
 
     private fun current(): ChildEntry? {
@@ -81,6 +111,17 @@ class ParentActivity : Activity() {
             runOnUiThread { showStatus(r) }
         }.start()
     }
+
+    private fun daysText(mask: Int): String {
+        if ((mask and 127) == 127) return "هر روز"
+        return dayNames.filter { ((mask shr it.first) and 1) == 1 }.joinToString("، ") { it.second }
+    }
+
+    /** روزهای هفته به ترتیب نمایش (شنبه اول)؛ عدد = شمارهٔ بیت در ماسک (یکشنبه = ۰) */
+    private val dayNames = listOf(
+        6 to "شنبه", 0 to "یکشنبه", 1 to "دوشنبه", 2 to "سه‌شنبه",
+        3 to "چهارشنبه", 4 to "پنجشنبه", 5 to "جمعه"
+    )
 
     private fun showStatus(r: Status) {
         val cv = connView ?: return
@@ -113,23 +154,24 @@ class ParentActivity : Activity() {
         logView?.text = if (r.log.isEmpty()) "فعالیتی ثبت نشده" else r.log.joinToString("\n")
         timerView?.text = if (r.timerLeft >= 0) "فعال: ${r.timerLeft} دقیقه تا پایان مانده" else "غیرفعال"
 
+        if (!msgInit && msgManualEdit != null) {
+            msgInit = true
+            msgManualEdit?.setText(r.msgManual)
+            msgTimerEdit?.setText(r.msgTimer)
+            msgSchedEdit?.setText(r.msgSched)
+        }
+
         val s = seek
         if (s != null && !dragging) s.progress = r.vol
     }
 
-    /** روزهای هفته به ترتیب نمایش (شنبه اول)؛ عدد = شمارهٔ بیت در ماسک (یکشنبه = ۰) */
-    private val dayNames = listOf(
-        6 to "شنبه", 0 to "یکشنبه", 1 to "دوشنبه", 2 to "سه‌شنبه",
-        3 to "چهارشنبه", 4 to "پنجشنبه", 5 to "جمعه"
-    )
-
-    private fun daysText(mask: Int): String {
-        if ((mask and 127) == 127) return "هر روز"
-        return dayNames.filter { ((mask shr it.first) and 1) == 1 }.joinToString("، ") { it.second }
-    }
-
     private fun render() {
         if (prefs.children().isEmpty()) renderForm(null) else renderPanel()
+    }
+
+    private fun go(p: String) {
+        page = p
+        renderPanel()
     }
 
     /** وقتی اتصال با آدرس ذخیره‌شده شکست خورد، خودکار (و با فاصله، نه هر بار) دنبال آدرس تازه بگرد */
@@ -191,13 +233,49 @@ class ParentActivity : Activity() {
         finish()
     }
 
-    // ---------------- افزودن / ویرایش گوشی فرزند ----------------
-
-    private fun renderForm(editIndex: Int?) {
+    private fun resetRefs() {
         connView = null; warnView = null; battWarnView = null
         volV = null; lockV = null; screenV = null; battV = null
         schedView = null; logView = null; timerView = null; seek = null
-        dayBoxes = emptyList(); daysInit = false
+        msgManualEdit = null; msgTimerEdit = null; msgSchedEdit = null
+        dayBoxes = emptyList(); daysInit = false; msgInit = false
+    }
+
+    // ---------------- کد ملی برای بازیابی رمز (یک بار) ----------------
+
+    private fun renderNid() {
+        resetRefs()
+        inForm = true
+        val et = uiInput("کد ملی ۱۰ رقمی")
+        et.inputType = InputType.TYPE_CLASS_NUMBER
+        setContentView(screen("کد ملی برای بازیابی رمز 🆔", "فقط یک بار لازم است") {
+            addView(uiCard {
+                addView(uiText("اگر رمز ورود برنامه را فراموش کنی، با همین کد ملی می‌توانی رمز جدید بگذاری.", 15f, top = 0))
+                addView(
+                    uiText(
+                        "کد ملی فقط به صورت رمزشده (هش) روی همین گوشی نگه داشته می‌شود و جایی فرستاده نمی‌شود.",
+                        13f, color = Pal.MUTED
+                    )
+                )
+                addView(et)
+                addView(uiButton("ذخیره و ادامه") {
+                    val v = Util.fixDigits(et.text.toString()).trim()
+                    if (!Util.validNationalId(v)) {
+                        Toast.makeText(this@ParentActivity, "کد ملی درست نیست", Toast.LENGTH_SHORT).show()
+                    } else {
+                        prefs.setNid(v)
+                        render()
+                    }
+                })
+            })
+        })
+    }
+
+    // ---------------- افزودن / ویرایش گوشی فرزند ----------------
+
+    private fun renderForm(editIndex: Int?) {
+        resetRefs()
+        inForm = true
 
         val list = prefs.children()
         val existing = editIndex?.let { if (it in list.indices) list[it] else null }
@@ -242,7 +320,6 @@ class ParentActivity : Activity() {
                                 prefs.addChild(nm, ip, code, phone)
                             }
                             render()
-                            send("a=status")
                         }
                     })
                 })
@@ -257,9 +334,105 @@ class ParentActivity : Activity() {
         )
     }
 
-    // ---------------- پنل کنترل ----------------
+    // ---------------- پنل کنترل: صفحهٔ اصلی و زیرصفحه‌ها ----------------
 
     private fun renderPanel() {
+        resetRefs()
+        inForm = false
+        if (current() == null) {
+            renderForm(null)
+            return
+        }
+        when (page) {
+            "volume" -> pageVolume()
+            "schedule" -> pageSchedule()
+            "timer" -> pageTimer()
+            "emergency" -> pageEmergency()
+            "message" -> pageMessage()
+            "log" -> pageLog()
+            "phones" -> pagePhones()
+            else -> {
+                page = "home"
+                pageHome()
+            }
+        }
+    }
+
+    /** قالب زیرصفحه‌ها: سربرگ، دکمهٔ بازگشت، نوار اتصال، سپس محتوا */
+    private fun subPage(title: String, content: LinearLayout.() -> Unit) {
+        val cur = current() ?: return
+        val chip = uiChip("در حال اتصال…", Pal.AMBER_SOFT, Pal.AMBER)
+        connView = chip
+        setContentView(screen(title, cur.name) {
+            addView(uiButton("⬅️ بازگشت", ST_SOFT) { go("home") })
+            addView(chip)
+            content()
+        })
+        send("a=status")
+    }
+
+    /** ردیف افقی کارت‌های فرزندان؛ لمس هر کارت آن فرزند را انتخاب می‌کند */
+    private fun childStrip(list: List<ChildEntry>): HorizontalScrollView {
+        val sv = HorizontalScrollView(this)
+        sv.isHorizontalScrollBarEnabled = false
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(0, dp(12), 0, dp(4))
+        for ((i, c) in list.withIndex()) {
+            val sel = i == prefs.selectedChild
+            val card = LinearLayout(this)
+            card.orientation = LinearLayout.VERTICAL
+            card.gravity = Gravity.CENTER
+            card.background = uiBg(if (sel) Pal.PRIMARY else Color.WHITE, 16)
+            card.elevation = dp(2).toFloat()
+            card.setPadding(dp(20), dp(10), dp(20), dp(10))
+            card.addView(uiText("🧒", 24f, center = true, top = 0))
+            card.addView(uiText(c.name, 13f, true, center = true, color = if (sel) Color.WHITE else Pal.TEXT, top = 2))
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(dp(4), dp(2), dp(4), dp(4))
+            card.layoutParams = lp
+            card.isClickable = true
+            card.setOnClickListener {
+                prefs.selectedChild = i
+                go("home")
+            }
+            row.addView(card)
+        }
+        val add = LinearLayout(this)
+        add.orientation = LinearLayout.VERTICAL
+        add.gravity = Gravity.CENTER
+        add.background = uiBg(Pal.SOFT, 16)
+        add.setPadding(dp(20), dp(10), dp(20), dp(10))
+        add.addView(uiText("➕", 24f, center = true, top = 0))
+        add.addView(uiText("افزودن", 13f, true, center = true, color = Pal.PRIMARY, top = 2))
+        val alp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        alp.setMargins(dp(4), dp(2), dp(4), dp(4))
+        add.layoutParams = alp
+        add.isClickable = true
+        add.setOnClickListener { renderForm(null) }
+        row.addView(add)
+        sv.addView(row)
+        return sv
+    }
+
+    private class Tile(val emoji: String, val title: String, val action: () -> Unit)
+
+    private fun menuGrid(items: List<Tile>): LinearLayout {
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        for (pair in items.chunked(2)) {
+            val a = uiMenuTile(pair[0].emoji, pair[0].title, pair[0].action)
+            val b: View = if (pair.size > 1) uiMenuTile(pair[1].emoji, pair[1].title, pair[1].action) else View(this)
+            col.addView(uiRow(a, b))
+        }
+        col.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        return col
+    }
+
+    private fun pageHome() {
         val list = prefs.children()
         val cur = current() ?: return
 
@@ -278,105 +451,15 @@ class ParentActivity : Activity() {
         val (t4, v4) = uiTile("🔋", "باتری")
         volV = v1; lockV = v2; screenV = v3; battV = v4
 
-        val sb = SeekBar(this)
-        sb.max = 100
-        sb.layoutDirection = View.LAYOUT_DIRECTION_LTR
-        sb.progressTintList = ColorStateList.valueOf(Pal.PRIMARY)
-        sb.thumbTintList = ColorStateList.valueOf(Pal.PRIMARY)
-        sb.setPadding(dp(20), dp(16), dp(20), dp(8))
-        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
-            override fun onStartTrackingTouch(seekBar: SeekBar?) {
-                dragging = true
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar?) {
-                dragging = false
-                send("a=vol&v=" + (seekBar?.progress ?: 0))
-            }
-        })
-        seek = sb
-
-        val schedStartEdit = uiInput("شروع، مثل 22 یا 22:30")
-        schedStartEdit.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME
-        val schedEndEdit = uiInput("پایان، مثل 7 یا 07:15")
-        schedEndEdit.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME
-        daysInit = false
-        val boxes = dayNames.map { (bit, name) ->
-            val cb = CheckBox(this)
-            cb.text = name
-            cb.textSize = 13f
-            cb.isChecked = true
-            bit to cb
-        }
-        dayBoxes = boxes
-        val sv = uiText("—", 14f, color = Pal.MUTED)
-        schedView = sv
-        val lv = uiText("—", 13f, color = Pal.MUTED)
-        logView = lv
-
-        val timerMinEdit = uiInput("مثلاً ۶۰ (به دقیقه)")
-        timerMinEdit.inputType = InputType.TYPE_CLASS_NUMBER
-        val tv = uiText("—", 14f, color = Pal.MUTED)
-        timerView = tv
-
-        val emgEdit = uiInput("کد اضطراری (پیش‌فرض ۰۰۰۰۰۰)")
-        emgEdit.inputType = InputType.TYPE_CLASS_NUMBER
-
-        setContentView(screen("کنترل گوشی فرزند", cur.name) {
+        setContentView(screen("قفل‌یار", "کنترل «${cur.name}»") {
             addView(chip)
             addView(warn)
             addView(battWarn)
 
-            addView(uiCard {
-                addView(uiText("👨‍👩‍👧‍👦 گوشی‌های فرزند", 17f, true, top = 0))
-                for ((i, c) in list.withIndex()) {
-                    val sel = i == prefs.selectedChild
-                    addView(uiText((if (sel) "✅ " else "📱 ") + c.name, 16f, sel, top = 12))
-                    addView(uiRow(
-                        uiButton(if (sel) "در حال نمایش" else "نمایش و کنترل این گوشی", if (sel) ST_OK else ST_SOFT) {
-                            prefs.selectedChild = i
-                            render()
-                            send("a=status")
-                        },
-                        uiButton("✏️ ویرایش", ST_SOFT) { renderForm(i) }
-                    ))
-                    if (sel) {
-                        addView(uiButton("🔎 پیدا کردن خودکار آدرس", ST_SOFT) { discoverNow(silent = false) })
-                    }
-                }
-                addView(uiButton("➕ افزودن گوشی فرزند جدید", ST_SOFT) { renderForm(null) })
-                if (list.size > 1) {
-                    addView(uiButton("🗑️ حذف «${cur.name}»", ST_DANGER) {
-                        AlertDialog.Builder(this@ParentActivity)
-                            .setTitle("حذف گوشی فرزند")
-                            .setMessage("مطمئنی «${cur.name}» از فهرست حذف شود؟")
-                            .setPositiveButton("حذف") { _, _ ->
-                                prefs.removeChild(prefs.selectedChild)
-                                render()
-                                send("a=status")
-                            }
-                            .setNegativeButton("انصراف", null)
-                            .show()
-                    })
-                }
-            })
+            addView(childStrip(list))
 
             addView(uiRow(t1, t2))
             addView(uiRow(t3, t4))
-
-            addView(uiCard {
-                addView(uiText("🔊 کنترل صدا", 17f, true, top = 0))
-                addView(sb)
-                addView(uiRow(
-                    uiButton("➖ کمتر", ST_SOFT) { send("a=voldown") },
-                    uiButton("➕ بیشتر", ST_SOFT) { send("a=volup") }
-                ))
-                addView(uiRow(
-                    uiButton("🔇 بی‌صدا", ST_SOFT) { send("a=mute") },
-                    uiButton("🔊 باصدا", ST_SOFT) { send("a=unmute") }
-                ))
-            })
 
             addView(uiCard {
                 addView(uiText("🔒 قفل صفحه", 17f, true, top = 0))
@@ -400,9 +483,80 @@ class ParentActivity : Activity() {
                 }
             })
 
+            addView(menuGrid(listOf(
+                Tile("🔊", "کنترل صدا") { go("volume") },
+                Tile("⏰", "قفل زمان‌بندی‌شده") { go("schedule") },
+                Tile("⏳", "محدودیت زمانی") { go("timer") },
+                Tile("📝", "متن صفحهٔ قفل") { go("message") },
+                Tile("🆘", "کد اضطراری") { go("emergency") },
+                Tile("🕘", "فعالیت‌های اخیر") { go("log") },
+                Tile("👨‍👩‍👧‍👦", "گوشی‌های فرزند") { go("phones") },
+                Tile("👤", "درباره سازنده") {
+                    startActivity(Intent(this@ParentActivity, AboutActivity::class.java))
+                }
+            )))
+
+            addView(uiButton("تغییر نقش این گوشی", ST_SOFT) { changeRole() })
+        })
+        send("a=status")
+    }
+
+    private fun pageVolume() {
+        val sb = SeekBar(this)
+        sb.max = 100
+        sb.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        sb.progressTintList = ColorStateList.valueOf(Pal.PRIMARY)
+        sb.thumbTintList = ColorStateList.valueOf(Pal.PRIMARY)
+        sb.setPadding(dp(20), dp(16), dp(20), dp(8))
+        sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {}
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                dragging = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                dragging = false
+                send("a=vol&v=" + (seekBar?.progress ?: 0))
+            }
+        })
+        seek = sb
+        val (t1, v1) = uiTile("🔊", "صدای فعلی")
+        volV = v1
+        subPage("🔊 کنترل صدا") {
+            addView(uiRow(t1))
             addView(uiCard {
-                addView(uiText("⏰ قفل خودکار زمان‌بندی‌شده", 17f, true, top = 0))
-                addView(uiText("ساعت و دقیقه و روزهای هفته قابل تنظیم است؛ مثلاً شب ۲۲:۳۰ تا صبح ۷", 13f, color = Pal.MUTED))
+                addView(sb)
+                addView(uiRow(
+                    uiButton("➖ کمتر", ST_SOFT) { send("a=voldown") },
+                    uiButton("➕ بیشتر", ST_SOFT) { send("a=volup") }
+                ))
+                addView(uiRow(
+                    uiButton("🔇 بی‌صدا", ST_SOFT) { send("a=mute") },
+                    uiButton("🔊 باصدا", ST_SOFT) { send("a=unmute") }
+                ))
+            })
+        }
+    }
+
+    private fun pageSchedule() {
+        val schedStartEdit = uiInput("شروع، مثل 22 یا 22:30")
+        schedStartEdit.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME
+        val schedEndEdit = uiInput("پایان، مثل 7 یا 07:15")
+        schedEndEdit.inputType = InputType.TYPE_CLASS_DATETIME or InputType.TYPE_DATETIME_VARIATION_TIME
+        val boxes = dayNames.map { (bit, name) ->
+            val cb = CheckBox(this)
+            cb.text = name
+            cb.textSize = 13f
+            cb.isChecked = true
+            bit to cb
+        }
+        dayBoxes = boxes
+        val sv = uiText("—", 14f, color = Pal.MUTED)
+        schedView = sv
+
+        subPage("⏰ قفل زمان‌بندی‌شده") {
+            addView(uiCard {
+                addView(uiText("ساعت و دقیقه و روزهای هفته قابل تنظیم است؛ مثلاً شب ۲۲:۳۰ تا صبح ۷", 13f, color = Pal.MUTED, top = 0))
                 addView(sv)
                 addView(uiRow(schedStartEdit, schedEndEdit))
                 addView(uiText("روزهایی که قفل خودکار اجرا شود:", 13f, color = Pal.MUTED, top = 10))
@@ -425,13 +579,20 @@ class ParentActivity : Activity() {
                 })
                 addView(uiButton("غیرفعال کردن زمان‌بندی", ST_SOFT) { send("a=schedule&s=-1&e=-1") })
             })
+        }
+    }
 
+    private fun pageTimer() {
+        val timerMinEdit = uiInput("مثلاً ۶۰ (به دقیقه)")
+        timerMinEdit.inputType = InputType.TYPE_CLASS_NUMBER
+        val tv = uiText("—", 14f, color = Pal.MUTED)
+        timerView = tv
+        subPage("⏳ محدودیت زمانی استفاده") {
             addView(uiCard {
-                addView(uiText("⏳ محدودیت زمانی استفاده (از الان)", 17f, true, top = 0))
                 addView(
                     uiText(
                         "یک مدت بده (مثلاً ۶۰ دقیقه)؛ بعد از تمام‌شدنش، گوشی خودکار قفل می‌شود و پیام «مدت مجاز استفاده به پایان رسیده» نشان داده می‌شود، تا خودت باز کنی یا کد اضطراری زده شود.",
-                        13f, color = Pal.MUTED
+                        13f, color = Pal.MUTED, top = 0
                     )
                 )
                 addView(tv)
@@ -446,13 +607,18 @@ class ParentActivity : Activity() {
                 })
                 addView(uiButton("لغو محدودیت زمانی", ST_SOFT) { send("a=timer&m=0") })
             })
+        }
+    }
 
+    private fun pageEmergency() {
+        val emgEdit = uiInput("کد اضطراری (پیش‌فرض ۰۰۰۰۰۰)")
+        emgEdit.inputType = InputType.TYPE_CLASS_NUMBER
+        subPage("🆘 کد اضطراری") {
             addView(uiCard {
-                addView(uiText("🆘 کد اضطراری گوشی فرزند", 17f, true, top = 0))
                 addView(
                     uiText(
                         "همین کد روی صفحهٔ قفل گوشی فرزند کار می‌کند و قفل را باز نگه می‌دارد؛ پیش‌فرض ۰۰۰۰۰۰ است. از اینجا می‌توانی عوضش کنی.",
-                        13f, color = Pal.MUTED
+                        13f, color = Pal.MUTED, top = 0
                     )
                 )
                 addView(emgEdit)
@@ -466,17 +632,122 @@ class ParentActivity : Activity() {
                     }
                 })
             })
+        }
+    }
 
+    private fun msgInput(hint: String): EditText {
+        val e = uiInput(hint)
+        e.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        e.textDirection = View.TEXT_DIRECTION_RTL
+        e.textSize = 16f
+        e.filters = arrayOf(InputFilter.LengthFilter(60))
+        return e
+    }
+
+    private fun sendMsg(kind: String, edit: EditText) {
+        val text = edit.text.toString().trim()
+        send("a=setmsg&k=$kind&t=" + URLEncoder.encode(text, "UTF-8"))
+        Toast.makeText(
+            this,
+            if (text.isEmpty()) "متن پیش‌فرض برگردانده شد" else "متن ارسال شد",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun pageMessage() {
+        val e1 = msgInput(ChildService.MSG)
+        val e2 = msgInput(ChildService.MSG_TIMER)
+        val e3 = msgInput(ChildService.MSG_SCHEDULE)
+        msgManualEdit = e1; msgTimerEdit = e2; msgSchedEdit = e3
+        subPage("📝 متن صفحهٔ قفل") {
             addView(uiCard {
-                addView(uiText("🕘 فعالیت‌های اخیر", 17f, true, top = 0))
-                addView(lv)
+                addView(
+                    uiText(
+                        "متنی که فرزند روی صفحهٔ قفل می‌بیند. اگر خالی بگذاری، متن پیش‌فرض (که در کادر کم‌رنگ نوشته شده) نشان داده می‌شود. حداکثر ۶۰ نویسه.",
+                        13f, color = Pal.MUTED, top = 0
+                    )
+                )
             })
+            addView(uiCard {
+                addView(uiText("🔒 وقتی پدر قفل می‌کند (یا با پیامک)", 15f, true, top = 0))
+                addView(e1)
+                addView(uiRow(
+                    uiButton("ذخیره", ST_PRIMARY) { sendMsg("manual", e1) },
+                    uiButton("پیش‌فرض", ST_SOFT) { e1.setText(""); sendMsg("manual", e1) }
+                ))
+            })
+            addView(uiCard {
+                addView(uiText("⏳ وقتی مدت محدودیت تمام می‌شود", 15f, true, top = 0))
+                addView(e2)
+                addView(uiRow(
+                    uiButton("ذخیره", ST_PRIMARY) { sendMsg("timer", e2) },
+                    uiButton("پیش‌فرض", ST_SOFT) { e2.setText(""); sendMsg("timer", e2) }
+                ))
+            })
+            addView(uiCard {
+                addView(uiText("🌙 وقتی قفل زمان‌بندی‌شده اجرا می‌شود", 15f, true, top = 0))
+                addView(e3)
+                addView(uiRow(
+                    uiButton("ذخیره", ST_PRIMARY) { sendMsg("sched", e3) },
+                    uiButton("پیش‌فرض", ST_SOFT) { e3.setText(""); sendMsg("sched", e3) }
+                ))
+            })
+        }
+    }
 
-            addView(uiButton("درباره سازنده", ST_SOFT) {
-                startActivity(Intent(this@ParentActivity, AboutActivity::class.java))
+    private fun pageLog() {
+        val lv = uiText("—", 13f, color = Pal.MUTED, top = 0)
+        logView = lv
+        subPage("🕘 فعالیت‌های اخیر") {
+            addView(uiCard { addView(lv) })
+        }
+    }
+
+    private fun pagePhones() {
+        val list = prefs.children()
+        val cur = current() ?: return
+        subPage("👨‍👩‍👧‍👦 گوشی‌های فرزند") {
+            addView(uiCard {
+                for ((i, c) in list.withIndex()) {
+                    val sel = i == prefs.selectedChild
+                    addView(uiText((if (sel) "✅ " else "📱 ") + c.name, 16f, sel, top = if (i == 0) 0 else 14))
+                    addView(uiRow(
+                        uiButton(if (sel) "در حال نمایش" else "نمایش و کنترل", if (sel) ST_OK else ST_SOFT) {
+                            prefs.selectedChild = i
+                            go("phones")
+                        },
+                        uiButton("✏️ ویرایش", ST_SOFT) { renderForm(i) }
+                    ))
+                    addView(uiButton("🔑 کد بازیابی رمز این گوشی", ST_SOFT) {
+                        AlertDialog.Builder(this@ParentActivity)
+                            .setTitle("کد بازیابی رمز «${c.name}»")
+                            .setMessage(
+                                "‪${c.code}‬\n\n" +
+                                    "اگر فرزند رمز ورود برنامه را فراموش کرد: در گوشی او «رمز را فراموش کردم» را بزن و این کد را وارد کن تا رمز جدید بگذارد.\n" +
+                                    "این کد را به فرزند نده."
+                            )
+                            .setPositiveButton("باشه", null)
+                            .show()
+                    })
+                    if (sel) {
+                        addView(uiButton("🔎 پیدا کردن خودکار آدرس", ST_SOFT) { discoverNow(silent = false) })
+                    }
+                }
+                addView(uiButton("➕ افزودن گوشی فرزند جدید", ST_SOFT) { renderForm(null) })
+                if (list.size > 1) {
+                    addView(uiButton("🗑️ حذف «${cur.name}»", ST_DANGER) {
+                        AlertDialog.Builder(this@ParentActivity)
+                            .setTitle("حذف گوشی فرزند")
+                            .setMessage("مطمئنی «${cur.name}» از فهرست حذف شود؟")
+                            .setPositiveButton("حذف") { _, _ ->
+                                prefs.removeChild(prefs.selectedChild)
+                                go("phones")
+                            }
+                            .setNegativeButton("انصراف", null)
+                            .show()
+                    })
+                }
             })
-            addView(uiButton("تغییر نقش این گوشی", ST_SOFT) { changeRole() })
-        })
-        send("a=status")
+        }
     }
 }

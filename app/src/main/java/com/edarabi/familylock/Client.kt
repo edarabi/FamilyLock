@@ -20,6 +20,9 @@ data class Status(
     val schedStart: Int = -1,
     val schedEnd: Int = -1,
     val schedDays: Int = 127,
+    val msgManual: String = "",
+    val msgTimer: String = "",
+    val msgSched: String = "",
     val log: List<String> = emptyList(),
     val timerLeft: Int = -1
 )
@@ -85,6 +88,9 @@ object Client {
                     schedStart = j.optInt("schedStart", -1),
                     schedEnd = j.optInt("schedEnd", -1),
                     schedDays = j.optInt("schedDays", 127),
+                    msgManual = j.optString("msgManual", ""),
+                    msgTimer = j.optString("msgTimer", ""),
+                    msgSched = j.optString("msgSched", ""),
                     log = logArr,
                     timerLeft = j.optInt("timerLeft", -1)
                 )
