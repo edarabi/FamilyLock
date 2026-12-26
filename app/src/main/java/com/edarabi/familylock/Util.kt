@@ -312,6 +312,14 @@ class Prefs(ctx: Context) {
             sp.edit().putLong("lastSmsT", v).apply()
         }
 
+    // ---------------- سقف صدا (روی گوشی فرزند): درصد، -۱ = بدون محدودیت ----------------
+
+    var volCap: Int
+        get() = sp.getInt("volCap", -1)
+        set(v) {
+            sp.edit().putInt("volCap", v).apply()
+        }
+
     // ---------------- متن‌های سفارشی صفحهٔ قفل (روی گوشی فرزند؛ خالی = متن پیش‌فرض) ----------------
 
     var msgManual: String

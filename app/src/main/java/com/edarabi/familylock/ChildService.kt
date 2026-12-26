@@ -58,6 +58,23 @@ class ChildService : Service() {
     private var nsdListener: NsdManager.RegistrationListener? = null
     private var nsdRegisteredCode: String? = null
 
+    private var volObserver: android.database.ContentObserver? = null
+    private var volReceiverOn = false
+    private var capTickStarted = false
+
+    private val volReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            enforceVolCap()
+        }
+    }
+
+    private val capTick = object : Runnable {
+        override fun run() {
+            enforceVolCap()
+            handler.postDelayed(this, 3_000)
+        }
+    }
+
     private val seen = LinkedHashMap<String, Long>()
     private val fails = HashMap<String, Pair<Int, Long>>()
 
@@ -166,6 +183,7 @@ class ChildService : Service() {
         }
         ensureNsdRegistered()
         preferWifiNetwork()
+        startVolWatch()
         when (intent?.getStringExtra("smsCmd")) {
             "lock" -> {
                 prefs.locked = true
@@ -228,6 +246,22 @@ class ChildService : Service() {
             } catch (e: Exception) {
             }
             receiverOn = false
+        }
+        handler.removeCallbacks(capTick)
+        capTickStarted = false
+        volObserver?.let {
+            try {
+                contentResolver.unregisterContentObserver(it)
+            } catch (e: Exception) {
+            }
+        }
+        volObserver = null
+        if (volReceiverOn) {
+            try {
+                unregisterReceiver(volReceiver)
+            } catch (e: Exception) {
+            }
+            volReceiverOn = false
         }
         if (presentOn) {
             try {
@@ -380,11 +414,32 @@ class ChildService : Service() {
         when (params["a"] ?: "") {
             "status" -> {
             }
-            "volup" -> adjust(AudioManager.ADJUST_RAISE)
-            "voldown" -> adjust(AudioManager.ADJUST_LOWER)
+            "volup" -> {
+                adjust(AudioManager.ADJUST_RAISE)
+                followCap()
+            }
+            "voldown" -> {
+                adjust(AudioManager.ADJUST_LOWER)
+                followCap()
+            }
             "mute" -> mute(true)
-            "unmute" -> mute(false)
-            "vol" -> setVolumePercent(params["v"]?.toIntOrNull() ?: 0)
+            "unmute" -> {
+                mute(false)
+                enforceVolCap()
+            }
+            "vol" -> {
+                setVolumePercent(params["v"]?.toIntOrNull() ?: 0)
+                followCap()
+            }
+            "volcap" -> {
+                if (params["on"] == "1") {
+                    prefs.volCap = currentVolPercent()
+                    prefs.addLog("سقف صدا فعال شد (${prefs.volCap}٪)")
+                } else {
+                    prefs.volCap = -1
+                    prefs.addLog("سقف صدا برداشته شد")
+                }
+            }
             "lock" -> doLock()
             "unlock" -> doUnlock()
             "timer" -> {
@@ -470,6 +525,63 @@ class ChildService : Service() {
             val maxR = am.getStreamMaxVolume(AudioManager.STREAM_RING)
             am.setStreamVolume(AudioManager.STREAM_RING, (pct * maxR / 100.0).roundToInt(), 0)
         } catch (e: Exception) {
+        }
+    }
+
+    // ---------------- سقف صدا ----------------
+
+    private fun currentVolPercent(): Int {
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        return am.getStreamVolume(AudioManager.STREAM_MUSIC) * 100 / max
+    }
+
+    /** وقتی سقف فعال است، هر تغییر صدا از طرف پدر، سقف جدید می‌شود */
+    private fun followCap() {
+        if (prefs.volCap >= 0) prefs.volCap = currentVolPercent()
+    }
+
+    private fun capStream(stream: Int, cap: Int) {
+        try {
+            val max = am.getStreamMaxVolume(stream)
+            val limit = Math.ceil(cap * max / 100.0 - 1e-6).toInt().coerceIn(0, max)
+            if (am.getStreamVolume(stream) > limit) am.setStreamVolume(stream, limit, 0)
+        } catch (e: Exception) {
+        }
+    }
+
+    /** اگر فرزند صدا را بالاتر از سقف ببرد، فوراً به سقف برمی‌گردد */
+    private fun enforceVolCap() {
+        val cap = prefs.volCap
+        if (cap < 0) return
+        capStream(AudioManager.STREAM_MUSIC, cap)
+        capStream(AudioManager.STREAM_RING, cap)
+    }
+
+    private fun startVolWatch() {
+        if (volObserver == null) {
+            val o = object : android.database.ContentObserver(handler) {
+                override fun onChange(selfChange: Boolean) {
+                    enforceVolCap()
+                }
+            }
+            try {
+                contentResolver.registerContentObserver(android.provider.Settings.System.CONTENT_URI, true, o)
+                volObserver = o
+            } catch (e: Exception) {
+            }
+        }
+        if (!volReceiverOn) {
+            try {
+                val f = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
+                if (Build.VERSION.SDK_INT >= 33) registerReceiver(volReceiver, f, Context.RECEIVER_EXPORTED)
+                else registerReceiver(volReceiver, f)
+                volReceiverOn = true
+            } catch (e: Exception) {
+            }
+        }
+        if (!capTickStarted) {
+            capTickStarted = true
+            handler.post(capTick)
         }
     }
 
@@ -607,6 +719,7 @@ class ChildService : Service() {
             .put("schedStart", prefs.schedStart)
             .put("schedEnd", prefs.schedEnd)
             .put("schedDays", prefs.schedDays)
+            .put("volCap", prefs.volCap)
             .put("msgManual", prefs.msgManual)
             .put("msgTimer", prefs.msgTimer)
             .put("msgSched", prefs.msgSched)

@@ -45,6 +45,7 @@ class ParentActivity : Activity() {
     private var logView: TextView? = null
     private var timerView: TextView? = null
     private var seek: SeekBar? = null
+    private var capView: TextView? = null
     private var msgManualEdit: EditText? = null
     private var msgTimerEdit: EditText? = null
     private var msgSchedEdit: EditText? = null
@@ -136,7 +137,10 @@ class ParentActivity : Activity() {
         cv.background = uiBg(Pal.GREEN_SOFT, 20)
         cv.setTextColor(Pal.GREEN)
 
-        volV?.text = "${r.vol}٪${if (r.muted) " 🔇" else ""}"
+        volV?.text = "${r.vol}٪${if (r.muted) " 🔇" else ""}${if (r.volCap >= 0) " 🔒" else ""}"
+        capView?.text = if (r.volCap >= 0)
+            "فعال: فرزند نمی‌تواند صدا را بیشتر از ${r.volCap}٪ کند"
+        else "غیرفعال"
         lockV?.text = if (r.locked) "قفل 🔒" else "باز 🔓"
         lockV?.setTextColor(if (r.locked) Pal.RED else Pal.GREEN)
         screenV?.text = if (r.screen) "روشن" else "خاموش"
@@ -236,7 +240,7 @@ class ParentActivity : Activity() {
     private fun resetRefs() {
         connView = null; warnView = null; battWarnView = null
         volV = null; lockV = null; screenV = null; battV = null
-        schedView = null; logView = null; timerView = null; seek = null
+        schedView = null; logView = null; timerView = null; seek = null; capView = null
         msgManualEdit = null; msgTimerEdit = null; msgSchedEdit = null
         dayBoxes = emptyList(); daysInit = false; msgInit = false
     }
@@ -522,8 +526,24 @@ class ParentActivity : Activity() {
         seek = sb
         val (t1, v1) = uiTile("🔊", "صدای فعلی")
         volV = v1
+        val cv = uiText("—", 14f, true, top = 8)
+        capView = cv
         subPage("🔊 کنترل صدا") {
             addView(uiRow(t1))
+            addView(uiCard {
+                addView(uiText("🔒 سقف صدا", 17f, true, top = 0))
+                addView(
+                    uiText(
+                        "وقتی روشن باشد، هر صدایی که از اینجا می‌گذاری سقف می‌شود و فرزند نمی‌تواند با دکمه‌های گوشی یا تنظیمات آن را بالاتر ببرد. کم کردن برایش آزاد است.",
+                        13f, color = Pal.MUTED, top = 6
+                    )
+                )
+                addView(cv)
+                addView(uiRow(
+                    uiButton("🔒 روشن (سقف = صدای فعلی)", ST_DANGER) { send("a=volcap&on=1") },
+                    uiButton("🔓 برداشتن سقف", ST_SUCCESS) { send("a=volcap&on=0") }
+                ))
+            })
             addView(uiCard {
                 addView(sb)
                 addView(uiRow(
